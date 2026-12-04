@@ -25,6 +25,8 @@
 
 <p align="center"><code>CLI-first</code> · <code>Captain-hosted</code> · <code>Git + Codex</code> · <code>v0.20</code></p>
 
+产品、设计和研发可通过 vNext 浏览器工作台提交边界、引用跨仓证据并签收同一份规范。[启动 vNext 对齐工作台](vibe-git/docs/VNEXT.md)
+
 <p align="center"><a href="https://tfboy1.github.io/vibe-git/">文档站</a> · <a href="#快速开始">快速开始</a> · <a href="vibe-git/README.md">使用手册</a> · <a href="vibe-git/CHANGELOG.md">更新日志</a> · <a href="https://github.com/TFboy1/vibe-git/issues">Issues</a></p>
 
 ---

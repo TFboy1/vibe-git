@@ -67,7 +67,11 @@ function keys(event: KeyboardEvent) {
   }
 }
 watch(() => route.fullPath, () => { search.value = typeof route.query.q === "string" ? route.query.q : ""; }, { immediate: true });
-onMounted(() => { void store.start(); window.addEventListener("keydown", keys); });
+watch(() => route.meta.section === "alignment", alignment => {
+  if (alignment) store.stop();
+  else void store.start();
+}, { immediate: true });
+onMounted(() => { window.addEventListener("keydown", keys); });
 let noticeTimer: ReturnType<typeof setTimeout> | undefined;
 watch(() => store.notice, value => { clearTimeout(noticeTimer); if (value) noticeTimer = setTimeout(() => { store.notice = ""; }, 4_500); });
 onBeforeUnmount(() => { store.stop(); clearTimeout(noticeTimer); window.removeEventListener("keydown", keys); });
@@ -89,12 +93,15 @@ onBeforeUnmount(() => { store.stop(); clearTimeout(noticeTimer); window.removeEv
       <nav class="repository-nav workflow-nav" aria-label="协作步骤">
         <RouterLink to="/" :class="{ active: route.path === '/' }" :aria-current="route.path === '/' ? 'page' : undefined" class="workflow-home"><Icon name="code" :size="18" />首页</RouterLink>
         <RouterLink v-for="(entry, index) in entries" :key="entry.path" :to="entry.path" :class="{ active: section === entry.section, 'current-stage': stage === entry.section }" :aria-current="section === entry.section ? 'page' : undefined"><span class="step-number">{{ index + 1 }}</span><span>{{ entry.text }}</span><small v-if="stage === entry.section">当前阶段</small></RouterLink>
+        <RouterLink to="/alignment" :class="{ active: section === 'alignment' }" :aria-current="section === 'alignment' ? 'page' : undefined"><Icon name="branch" :size="17" />对齐空间</RouterLink>
       </nav>
     </header>
     <main class="repository-main">
+      <RouterView v-if="section === 'alignment'" />
+      <template v-else>
       <div v-if="store.error" class="global-error" role="alert"><div><strong>{{ errorAdvice.title }}</strong><p>{{ store.error }}</p><small>{{ errorAdvice.preserved }}</small><p>下一步：{{ errorAdvice.next }}</p><button v-if="errorAdvice.syncFirst" class="text-button" :disabled="store.busy" @click="recover">同步实际状态</button></div><button class="icon-btn" aria-label="关闭错误提示" @click="store.error = ''"><Icon name="close" :size="16" /></button></div>
       <div v-if="!store.ready" class="loading-page"><span class="working-dot"></span><p>正在连接协作房间…</p></div>
-      <section v-else-if="!store.data" class="connection-page paper"><Icon name="code" :size="32" /><h1>进入你的团队工作区</h1><p>成员先使用邀请命令连接本机项目，再运行命令打开工作台。</p><code>vibe-git open</code><button class="btn primary" @click="store.start()">重新连接 <Icon name="arrow" /></button></section>
+      <section v-else-if="!store.data" class="connection-page paper"><Icon name="code" :size="32" /><h1>进入你的团队工作区</h1><RouterLink to="/alignment" class="btn primary">凭邀请加入对齐空间 <Icon name="arrow" /></RouterLink><p>使用本地开发工作台时，请运行</p><code>vibe-git open</code><button class="btn" @click="store.start()">重新连接</button></section>
       <template v-else>
         <div v-if="!store.local" class="legacy-notice">请在自己的电脑运行 <code>vibe-git open</code>，进入可编辑的本机工作台。</div>
         <nav v-if="section === 'requirements'" class="code-subnav" aria-label="需求视图"><RouterLink to="/requirements" :class="{ active: route.path === '/requirements' }" :aria-current="route.path === '/requirements' ? 'page' : undefined">团队需求</RouterLink><RouterLink to="/plans" :class="{ active: route.path === '/plans' }" :aria-current="route.path === '/plans' ? 'page' : undefined">补充想法（可选）</RouterLink></nav>
@@ -102,6 +109,7 @@ onBeforeUnmount(() => { store.stop(); clearTimeout(noticeTimer); window.removeEv
         <div v-if="searchPlaceholder" class="page-tools"><form v-if="searchPlaceholder" class="global-search page-search" role="search" @submit.prevent="find"><Icon name="search" :size="17" /><input ref="searchInput" v-model="search" type="search" :aria-label="searchPlaceholder" :placeholder="searchPlaceholder" @search="!search.trim() && find()" /><kbd>/</kbd></form></div>
         <RouterLink v-if="section === 'agents'" :to="route.query.prompt === 'allocate' ? '/projects' : '/issues'" class="text-button detail-back"><Icon name="arrow" :size="15" />返回工作区</RouterLink>
         <RouterView />
+      </template>
       </template>
     </main>
     <AnalysisActivity />

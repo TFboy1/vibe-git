@@ -11,6 +11,8 @@ export const router = createRouter({
     return false;
   },
   routes: [
+    { path: "/alignment", name: "alignment", component: () => import("./views/AlignmentView.vue"), meta: { title: "对齐空间", section: "alignment" } },
+    { path: "/join/:invite", name: "alignment-join", component: () => import("./views/AlignmentView.vue"), meta: { title: "加入对齐空间", section: "alignment" } },
     { path: "/", beforeEnter: to => to.query.q ? { path: "/execute", query: { ...to.query, view: "progress" }, hash: to.hash } : true, name: "code", component: () => import("./views/CodeView.vue"), meta: { title: "工作台", section: "code" } },
     { path: "/plans", name: "room", component: () => import("./views/RoomView.vue"), meta: { title: "可选想法", section: "requirements" } },
     { path: "/requirements", name: "requirements", component: () => import("./views/RequirementsView.vue"), meta: { title: "团队需求", section: "requirements" } },

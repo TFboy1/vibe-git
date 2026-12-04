@@ -1,0 +1,262 @@
+.alignment {
+  display: grid;
+  gap: 16px;
+  max-width: 1180px;
+  margin: 0 auto;
+  width: 100%;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.alignment h1 {
+  margin: 0;
+  font-size: clamp(24px, 3vw, 32px);
+  letter-spacing: -0.035em;
+}
+.alignment h2,
+.alignment h3,
+.alignment h4,
+.alignment p {
+  margin: 0;
+}
+.alignment h2 {
+  font-size: 19px;
+}
+.alignment h3 {
+  font-size: 16px;
+}
+.alignment h4 {
+  font-size: 14px;
+}
+.alignment small {
+  color: var(--muted);
+  font-size: 12px;
+  display: block;
+}
+.al-heading,
+.al-split,
+.al-actions,
+.al-row,
+.al-tabs {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.al-heading,
+.al-split {
+  justify-content: space-between;
+}
+.al-tabs {
+  border-bottom: 1px solid var(--line);
+  gap: 4px;
+}
+.al-tabs button,
+.al-runlink,
+.al-link {
+  background: transparent;
+  border: 0;
+  text-align: left;
+  color: inherit;
+}
+.al-tabs button {
+  padding: 10px 13px;
+  border-bottom: 2px solid transparent;
+}
+.al-tabs button.active {
+  border-color: var(--green);
+  font-weight: 650;
+}
+.al-columns {
+  display: grid;
+  grid-template-columns: minmax(190px, 260px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.al-panel,
+.al-sidebar {
+  display: grid;
+  gap: 16px;
+  padding: clamp(16px, 3vw, 26px);
+  border: 1px solid var(--line);
+  align-content: start;
+}
+.al-sidebar {
+  padding: 15px;
+  gap: 8px;
+}
+.al-sidebar h2 small {
+  display: inline;
+}
+.al-runlink {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  padding: 10px;
+  border-radius: 5px;
+}
+.al-runlink:hover,
+.al-runlink.active {
+  background: var(--subtle);
+}
+.al-runlink.active {
+  box-shadow: inset 3px 0 var(--green);
+}
+.al-form,
+.al-section,
+.al-item,
+.al-callout {
+  display: grid;
+  gap: 10px;
+}
+.al-form {
+  max-width: 780px;
+}
+.al-form > .btn,
+.al-panel > .btn,
+.al-section > .btn {
+  justify-self: start;
+}
+.alignment label {
+  display: grid;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 550;
+}
+.alignment :is(input:not([type="checkbox"]), textarea, select) {
+  font: inherit;
+  min-width: 0;
+  max-width: 100%;
+  padding: 8px 10px;
+  background: white;
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+}
+.alignment textarea {
+  resize: vertical;
+}
+.al-form fieldset {
+  min-width: 0;
+  padding: 10px;
+  display: grid;
+  gap: 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+}
+.al-form legend {
+  padding: 0 4px;
+  font-size: 13px;
+}
+.alignment .al-choice {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  font-weight: 400;
+}
+.al-choice input {
+  margin: 0;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+.al-row {
+  align-items: end;
+}
+.al-grow {
+  flex: 1 1 175px;
+}
+.al-section {
+  border-top: 1px solid var(--line);
+  padding-top: 18px;
+}
+.al-item,
+.al-callout {
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 13px;
+}
+.al-callout {
+  background: var(--subtle);
+}
+.al-callout > .btn {
+  justify-self: start;
+}
+.al-mine {
+  border-left: 3px solid var(--green);
+}
+.al-details summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 13px;
+}
+.al-details[open] > :not(summary) {
+  margin-top: 12px;
+}
+.al-text {
+  white-space: pre-wrap;
+  color: inherit;
+  font: inherit;
+  margin: 0;
+  background: transparent;
+}
+.al-link {
+  display: inline-flex;
+  justify-self: start;
+  padding: 0;
+  text-decoration: underline;
+  color: var(--blue, #0969da);
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.al-error {
+  padding: 10px 12px;
+  color: var(--danger);
+  background: #fff5f4;
+  border: 1px solid #eab6ac;
+  border-radius: 5px;
+  white-space: pre-wrap;
+}
+.al-narrow {
+  width: min(100%, 540px);
+}
+.al-hash {
+  font-size: 11px;
+  color: var(--muted);
+}
+.alignment ul {
+  margin: 0;
+  padding-left: 19px;
+}
+.al-reference {
+  width: min(660px, 90vw);
+  max-height: 80vh;
+  margin: auto;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 20px;
+  overflow: auto;
+}
+.al-reference::backdrop {
+  background: #141b244d;
+}
+.al-reference pre {
+  margin-top: 16px;
+}
+@media (max-width: 720px) {
+  .al-columns {
+    grid-template-columns: 1fr;
+  }
+  .al-sidebar {
+    max-height: 210px;
+    overflow-y: auto;
+  }
+  .al-tabs {
+    gap: 0;
+  }
+  .al-tabs button {
+    padding: 8px;
+  }
+  .al-panel {
+    padding: 14px;
+  }
+}

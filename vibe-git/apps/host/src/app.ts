@@ -11,6 +11,8 @@ import { V20Repository } from "./v20/repository.js";
 import { ensureV20Runtime } from "./v20/runtime-secrets.js";
 import { registerV20Routes } from "./v20/routes.js";
 import { V20Service } from "./v20/service.js";
+import { registerVNextRoutes } from "./vnext/routes.js";
+import { registerVNextExtensions } from "./vnext/extensions.js";
 
 function defaultDataRoot(): string {
   return resolve(process.env.VIBE_GIT_DATA_DIR?.trim() || resolve(homedir(), ".vibe-git", "development-host"));
@@ -90,6 +92,8 @@ export async function buildApp(options: BuildAppOptions = {}) {
   });
 
   await registerV20Routes(app, service, cloudflareManager);
+  registerVNextRoutes(app, service, dataDir);
+  await registerVNextExtensions(app, service, db, dataDir);
   if (options.staticDir) await registerStatic(app, options.staticDir);
   return app;
 }

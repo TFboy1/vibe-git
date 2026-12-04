@@ -28,6 +28,9 @@
     "apps/host/dist",
     "apps/web/dist-agile",
     "apps/web/package.json",
+    "scripts/serve-vnext.mjs",
+    "scripts/vnext-access.mjs",
+    "docs/VNEXT.md",
     "README.md",
     "CHANGELOG.md"
   ],
@@ -35,6 +38,8 @@
     "vibe-git": "apps/cli/dist/index.js"
   },
   "scripts": {
+    "vnext": "npm run build && node scripts/serve-vnext.mjs",
+    "vnext:access": "node scripts/vnext-access.mjs",
     "predev": "npm run build -w @vibe-git/protocol",
     "dev": "concurrently -k -n host,web \"npm run dev -w @vibe-git/host\" \"npm run dev -w @vibe-git/web\"",
     "dev:web": "npm run dev -w @vibe-git/web",
@@ -49,12 +54,14 @@
   "dependencies": {
     "@deepseek-ai/dsh-host-directory-picker-native": "^0.1.0-rc.8",
     "@vibe-git/protocol": "^0.1.0",
-    "fastify": "^5.6.0"
+    "fastify": "^5.6.0",
+    "markdown-it": "^14.3.3",
+    "typescript": "~5.9.2",
+    "ws": "^8.23.1"
   },
   "devDependencies": {
     "@types/node": "^24.5.2",
     "concurrently": "^10.0.5",
-    "typescript": "^5.9.2",
     "vitest": "^3.2.4"
   },
   "engines": {

@@ -225,7 +225,7 @@ export async function startLocalPanel(config: ClientConfig, controls: { busy(): 
         catch (error) { send("error", error instanceof Error ? error.message : String(error)); }
         res.end(); return;
       }
-      if (url.pathname.startsWith("/api/v1/") || url.pathname === "/health") {
+      if (url.pathname.startsWith("/api/v1/") || url.pathname.startsWith("/api/vnext/") || url.pathname === "/health") {
         const connection = { ...config };
         const input = ["GET", "HEAD"].includes(req.method ?? "") ? undefined : Buffer.from(JSON.stringify(await body(req)), "utf8");
         const controller = new AbortController();

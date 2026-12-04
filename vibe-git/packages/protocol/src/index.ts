@@ -7,3 +7,4 @@ export * from "./workspace.js";
 export * from "./runtime.js";
 export * from "./preferences.js";
 export * from "./onboarding.js";
+export * from "./vnext.js";

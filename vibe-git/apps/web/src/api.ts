@@ -11,7 +11,8 @@ export async function request<T>(path: string, body?: unknown, method?: string, 
   if (options.signal?.aborted) controller.abort();
   try {
     const response = await fetch(path, { method: method ?? (body === undefined ? "GET" : "POST"), credentials: "same-origin",
-      signal: controller.signal, headers: body === undefined ? {} : { "content-type": "application/json" },
+      signal: controller.signal, headers: { ...(body === undefined ? {} : { "content-type": "application/json" }),
+        ...(write && path.startsWith("/api/vnext/") ? { "X-Vibe-Action": "1" } : {}) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     const raw = await response.text(); let value: unknown;
     try { value = raw ? JSON.parse(raw) : null; } catch { throw new Error("服务没有返回有效内容，请确认本机 CLI 已启动"); }
