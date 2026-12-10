@@ -1,6 +1,7 @@
 import { v30 as V } from "@vibe-git/protocol";
 import { invalidState, forbidden } from "../domain/errors.js";
 import { type Repository, hash, now } from "./repository.js";
+import { overlaps, unlock } from "./guardrails.js";
 import { requireAnchor } from "./docs-index.js";
 
 export interface Origin {
@@ -95,6 +96,7 @@ function snapshot(repo: Repository, run: V.Run): Snapshot {
   return JSON.parse(String(row.data));
 }
 export function publishSpec(repo: Repository, run: V.Run) {
+  if (repo.get("runs", run.spaceId, run.id).frozenAt) throw invalidState("冻结规范不可修改");
   const data = compile(repo, run);
   repo.db
     .prepare("INSERT INTO v30_snapshots VALUES(?,?) ON CONFLICT(runId) DO UPDATE SET data=excluded.data")
@@ -135,17 +137,18 @@ export function specView(repo: Repository, run: V.Run, member: V.Member): V.Zero
     give,
     get,
     tasks: mine,
-    requiredMemberIds: run.participantMemberIds,
+    requiredMemberIds: V.effectiveSigners(run),
     signoffs: repo.list("signoffs", run.id).filter((s) => s.specHash === specHash)
   };
 }
 export function sign(repo: Repository, run: V.Run, member: V.Member, digest: string) {
+  if (!V.effectiveSigners(run).includes(member.id)) throw forbidden("本轮无需此成员签收");
   if (run.status !== "AWAITING_SIGNOFF" || snapshot(repo, run).specHash !== digest)
     throw invalidState("请重新打开当前签收稿");
   repo.put("signoffs", run.id, member.id, { memberId: member.id, runId: run.id, specHash: digest, signedAt: now() });
   repo.event(run.spaceId, run.id, "member.signed", member.id);
 }
-export function freeze(repo: Repository, run: V.Run, member: V.Member) {
+export function freeze(repo: Repository, run: V.Run, member: V.Member, automatic = false) {
   if (run.sponsorMemberId !== member.id) throw forbidden("仅发起人可以冻结 Run");
   if (run.status !== "AWAITING_SIGNOFF" && run.status !== "OVERLAP_BLOCKED") throw invalidState("尚未进入签收");
   const view = specView(repo, run, member);
@@ -154,18 +157,25 @@ export function freeze(repo: Repository, run: V.Run, member: V.Member) {
   const pendingDependencies = run.dependsOnRunIds.filter(
     (id) => repo.get("runs", run.spaceId, id).status !== "COMPLETED"
   );
-  if (pendingDependencies.length) {
-    if (run.status !== "OVERLAP_BLOCKED") {
-      run.status = "OVERLAP_BLOCKED";
-      repo.put("runs", run.spaceId, run.id, run);
-      repo.event(run.spaceId, run.id, "run.dependency_blocked", run.id);
-    }
-    return { status: run.status, run, pendingDependencies };
+  const warnings = overlaps(repo, run);
+  if (pendingDependencies.length || warnings.length) {
+    run.overlapWarnings = warnings;
+    run.status = "OVERLAP_BLOCKED";
+    repo.put("runs", run.spaceId, run.id, run);
+    repo.event(run.spaceId, run.id, "run.dependency_blocked", run.id);
+    return { status: run.status, run, pendingDependencies, warnings };
   }
   // A concurrent freeze can advance the baseline. Preserve old signatures only against their original digest.
   const current = compile(repo, run);
-  if (current.specHash !== view.specHash) {
-    publishSpec(repo, run);
+  const signedIds = new Set(view.clauses.map((c) => c.clauseId));
+  const comparable = {
+    clauses: current.clauses.filter((c) => signedIds.has(c.clauseId)),
+    deltaClauseIds: current.deltaClauseIds,
+    contracts: current.contracts,
+    tasks: current.tasks
+  };
+  if (hash(JSON.stringify(comparable)) !== view.specHash) {
+    if (!automatic) publishSpec(repo, run);
     return { status: "SIGNOFF_REFRESH_REQUIRED", run };
   }
   const cards = repo.list("cards", run.id),
@@ -216,6 +226,8 @@ export function freeze(repo: Repository, run: V.Run, member: V.Member) {
       updatedAt: date
     });
   }
+  run.overlapWarnings = [];
+  unlock(repo, run);
   run.status = "FROZEN_EXECUTING";
   run.frozenAt = now();
   repo.put("runs", run.spaceId, run.id, run);

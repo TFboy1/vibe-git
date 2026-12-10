@@ -14,6 +14,9 @@ export function decisionRoute(
   impacted: string[],
   contracts: V.InterfaceContractV30[]
 ) {
+  const voters = (ids: string[]) => [
+    ...new Set(ids.filter((id) => !run.excludedMemberIds?.includes(id)).map((id) => run.actingDris?.[id] ?? id))
+  ];
   const role = (r: V.DomainRole) => members.filter((m) => m.roles.includes(r)).map((m) => m.id);
   const owners = members.filter((m) => m.ownedModuleIds.includes(moduleId)).map((m) => m.id);
   let approvers: string[] = [],
@@ -42,9 +45,9 @@ export function decisionRoute(
   }
   if (category !== "contract" && !approvers.length) approvers = [tieBreakerMemberId];
   return {
-    approverMemberIds: [...new Set(approvers)],
-    cosignerMemberIds: [...new Set(cosigners.filter((id) => category === "tradeoff" || !approvers.includes(id)))],
-    tieBreakerMemberId
+    approverMemberIds: voters(approvers),
+    cosignerMemberIds: voters(cosigners.filter((id) => category === "tradeoff" || !approvers.includes(id))),
+    tieBreakerMemberId: run.actingDris?.[tieBreakerMemberId] ?? tieBreakerMemberId
   };
 }
 export function escalate(repo: Repository, run: V.Run, reason?: V.CircuitBreaker) {

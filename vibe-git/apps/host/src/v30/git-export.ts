@@ -56,6 +56,14 @@ export class GitExporter {
   config(space: string) {
     return this.repo.find("git_exports", space, space);
   }
+  async afterFreeze<T extends object>(space: string, result: T, frozen: boolean) {
+    if (!frozen || !this.config(space)?.autoExport) return result;
+    try {
+      return { ...result, gitExport: await this.run(space) };
+    } catch {
+      return { ...result, gitExportError: "Run 已冻结，Git 导出失败，请在知识与导出面板重试" };
+    }
+  }
   run(space: string) {
     // Queue even when another freeze is exporting; take the authoritative snapshot when our turn starts.
     const next = (this.jobs.get(space) ?? Promise.resolve()).catch(() => {}).then(() => this.export(space));

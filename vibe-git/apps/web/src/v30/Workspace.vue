@@ -23,6 +23,8 @@ const provider = ref<NonNullable<V.ComputeBackendSpec["provider"]>>("openai"),
   model = ref(""),
   baseUrl = ref(""),
   apiKey = ref("");
+const backend=ref<V.ComputeBackendSpec["kind"]>("api_key"), agent=ref("codex"), fallback=ref(false), token=ref("");
+const reviewNotes=ref<Record<string,string>>({});
 const draft = reactive({
   dependsOnRunIds: [] as string[],
   parentRunId: "",
@@ -57,6 +59,10 @@ watch(
     model.value = m.computeBackend.primary.model ?? "";
     baseUrl.value = m.computeBackend.primary.baseUrl ?? "";
     apiKey.value = "";
+    backend.value=m.computeBackend.primary.kind;
+    agent.value=m.computeBackend.primary.orcaAgentId??"codex";
+    fallback.value=!!m.computeBackend.fallback;
+    token.value="";
     draft.participantMemberIds = [m.id];
     draft.dependsOnRunIds = [];
     draft.parentRunId = "";
@@ -171,7 +177,7 @@ async function start() {
               <strong>{{ m.displayName }}</strong> · {{ m.roles.join(" / ")
               }}<small
                 >{{ m.kind === "code" ? "CodeNode" : "StakeholderNode" }} · {{ m.defaultDelegationMode }} ·
-                {{ m.computeBackend.primary.credentialVaultRef ? "密钥已绑定" : "待绑定" }}</small
+                {{ m.computeBackend.primary.kind }}</small
               >
             </article>
             <button
@@ -209,6 +215,18 @@ async function start() {
               </select></label
             ><button :disabled="s.busy">保存资料</button>
           </form>
+          <section class="vn-panel">
+            <h2>Runner 连接</h2>
+            <form @submit.prevent="s.act(()=>s.api(s.base+'/me/backend','PUT',{kind:backend,fallback,...(backend==='orca_orchestration'?{orcaAgentId:agent}:{})}))">
+              <label>主算力<select v-model="backend"><option v-for="k in ['api_key','codex_local','orca_orchestration']">{{ k }}</option></select></label>
+              <label v-if="backend==='orca_orchestration'">Orca Agent ID<input required v-model="agent" /></label>
+              <label v-if="backend!=='api_key'" class="vn-check"><input type="checkbox" v-model="fallback" />离线时自动使用我的 BYOK</label>
+              <button :disabled="s.busy">保存调度设置</button>
+            </form>
+            <button @click="s.act(async()=>{token=(await s.api<{token:string}>(s.base+'/me/cli-token','POST',{})).token})">生成个人 CLI 凭证</button>
+            <label v-if="token">VIBE_GIT_TOKEN<input type="password" readonly :value="token" @focus="($event.target as HTMLInputElement).select()" /></label>
+            <small>VIBE_GIT_SPACE · {{ s.spaceId }}</small>
+          </section>
           <form class="vn-panel" @submit.prevent="s.act(bind)">
             <h2>个人算力</h2>
             <label
@@ -236,6 +254,10 @@ async function start() {
           <h2>并行 Run</h2>
           <button @click="createRun = !createRun">{{ createRun ? "收起" : "创建 Run" }}</button>
         </div>
+        <form v-for="r in s.data.ownershipReviews" class="vn-panel" @submit.prevent="s.act(()=>s.api(s.base+'/runs/'+encodeURIComponent(r.runId)+'/tasks/'+encodeURIComponent(r.taskId)+'/approve-ownership','POST',{headSha:r.headSha,note:reviewNotes[r.runId+r.taskId]}))">
+          <h3>待本人确认的路径 · {{ r.title }}</h3><code>{{ r.headSha }}</code><p>{{ r.paths.join('、') }}</p>
+          <label>核对提交后的确认说明<input required v-model="reviewNotes[r.runId+r.taskId]"/></label><button>确认这些路径</button>
+        </form>
         <form v-if="createRun" class="vn-panel" @submit.prevent="s.act(start)">
           <label>标题<input required v-model="draft.title" /></label
           ><label>目标<textarea required v-model="draft.objective" /></label>

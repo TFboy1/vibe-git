@@ -2,6 +2,8 @@ import { Type as T, type Static } from "@sinclair/typebox";
 import { v30 as V } from "@vibe-git/protocol";
 import { badRequest, DomainError, forbidden, invalidState } from "../domain/errors.js";
 import { BudgetStop, readOnlyTools, type ApiKeyAdapter } from "./compute.js";
+import { Dispatcher, WaitingForRunner } from "./dispatcher.js";
+import { checkBoundaries } from "./guardrails.js";
 import { escalate } from "./decisions.js";
 import { now, uid, type Repository } from "./repository.js";
 import { checkEvidence, grillAnchor, keyOf, origins, statements, type Origin } from "./spec.js";
@@ -27,10 +29,13 @@ const proxyOutput = V.object({
 function message(
   repo: Repository,
   run: V.Run,
-  data: Omit<V.NegotiationMessage, "id" | "runId" | "round" | "createdAt">
+  data: Omit<V.NegotiationMessage, "id" | "runId" | "round" | "createdAt">,
+  stableId?: string
 ) {
+  const previous = stableId ? repo.find("messages", run.id, stableId) : undefined;
+  if (previous) return previous;
   checkEvidence(repo, run, data.anchors);
-  const msg = { ...data, id: uid(), round: Math.max(1, run.currentRound), runId: run.id, createdAt: now() };
+  const msg = { ...data, id: stableId ?? uid(), round: Math.max(1, run.currentRound), runId: run.id, createdAt: now() };
   repo.put("messages", run.id, msg.id, msg);
   repo.event(run.spaceId, run.id, msg.kind, msg.id);
   return msg;
@@ -67,6 +72,7 @@ export function humanReply(repo: Repository, run: V.Run, id: string, askId: stri
     inReplyToId: ask.id
   });
 }
+class AwaitingHuman extends Error {}
 const phases = ["FACTS", "CONVERGENCE", "RESIDUAL"] as const;
 const goals = [
   "查证事实，向 OPEN_Q 的目标领域定向提问。",
@@ -75,22 +81,49 @@ const goals = [
 ];
 export class Negotiator {
   private readonly busy = new Set<string>();
+  private readonly resumeRequested = new Set<string>();
+  private closing = false;
+  private readonly background = new Set<Promise<void>>();
   private readonly timers = new Map<string, NodeJS.Timeout>();
   constructor(
     readonly repo: Repository,
-    readonly adapter: ApiKeyAdapter
+    readonly adapter: ApiKeyAdapter,
+    readonly dispatcher = new Dispatcher(repo, adapter)
   ) {
+    dispatcher.onReady = (run) => this.resume(run);
     for (const space of repo.list("spaces", ""))
       for (const run of repo.list("runs", space.id)) {
-        if (run.status === "NEGOTIATING") this.scheduleDeadline(run);
+        if (run.status === "NEGOTIATING") {
+          this.scheduleDeadline(run);
+          if (run.dispatchingRound) setImmediate(() => this.resume(run));
+        }
       }
   }
-  close() {
+  resume(run: V.Run) {
+    if (this.closing) return;
+    if (this.busy.has(run.id)) {
+      this.resumeRequested.add(run.id);
+      return;
+    }
+    const current = this.repo.get("runs", run.spaceId, run.id);
+    if (current.status === "NEGOTIATING" && current.dispatchingRound) {
+      const work = this.drive(run.spaceId, run.id, run.sponsorMemberId).then(
+        () => {},
+        (e) => this.rejectTurn(current, e)
+      );
+      this.background.add(work);
+      void work.finally(() => this.background.delete(work));
+    }
+  }
+  async close() {
+    this.closing = true;
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
+    await this.dispatcher.close();
+    await Promise.allSettled(this.background);
   }
   private scheduleDeadline(run: V.Run) {
-    if (this.timers.has(run.id)) return;
+    if (this.closing || run.waitingSince || this.timers.has(run.id)) return;
     const threshold = run.budget.warned ? 1 : 0.8;
     const remaining =
       Date.parse(run.budget.startedAt!) + Math.ceil(run.negotiationConfig.timeBudgetMs * threshold) - Date.now();
@@ -126,24 +159,33 @@ export class Negotiator {
     this.busy.add(run.id);
     try {
       run.status = "NEGOTIATING";
+      if (run.waitingSince && run.budget.startedAt) {
+        run.budget.startedAt = new Date(
+          Date.parse(run.budget.startedAt) + Date.now() - Date.parse(run.waitingSince)
+        ).toISOString();
+        delete run.waitingSince;
+      }
       run.budget.startedAt ??= now();
       this.persist(run, "negotiation.started");
       this.scheduleDeadline(run);
       for (;;) {
         let stop: V.CircuitBreaker | undefined = this.budget(run);
         if (stop) return this.finish(run, stop);
-        if (pending(this.repo, run).length) {
+        if (!run.dispatchingRound && pending(this.repo, run).length) {
           this.scheduleDeadline(run);
           return run;
         }
-        if (run.roundBaseline) {
+        if (run.roundBaseline && !run.dispatchingRound) {
           const resumed = this.closeRound(run);
           if (resumed) return this.finish(run, resumed);
         }
-        if (run.currentRound >= run.negotiationConfig.maxRounds) return this.finish(run, "MAX_ROUNDS");
-        run.roundBaseline = metrics(this.repo, run);
-        run.currentRound++;
-        this.persist(run, "round.started");
+        if (!run.dispatchingRound) {
+          if (run.currentRound >= run.negotiationConfig.maxRounds) return this.finish(run, "MAX_ROUNDS");
+          run.roundBaseline = metrics(this.repo, run);
+          run.currentRound++;
+          run.dispatchingRound = true;
+          this.persist(run, "round.started");
+        }
         const phase = phases[run.currentRound - 1]!;
         let challenged: Origin | undefined;
         try {
@@ -186,17 +228,51 @@ export class Negotiator {
             checkEvidence(this.repo, run, a.anchors);
             return { a, origin };
           });
-          this.drafts(run, plan, nodes);
-          for (const { a, origin } of routed) {
-            challenged = origin;
-            await this.dispatch(run, a, origin);
-          }
+          const hasStep = (n: number) =>
+            this.repo.db
+              .prepare("SELECT 1 FROM v30_round_steps WHERE runId=? AND round=? AND step=?")
+              .get(run.id, run.currentRound, n);
+          const done = (n: number) =>
+            this.repo.db.prepare("INSERT INTO v30_round_steps VALUES(?,?,?)").run(run.id, run.currentRound, n);
+          if (!hasStep(-1))
+            this.repo.atomic(() => {
+              this.drafts(run, plan, nodes);
+              done(-1);
+            });
+          const results = await Promise.allSettled(
+            routed.map(async ({ a, origin }, i) => {
+              if (hasStep(i)) return;
+              try {
+                await this.dispatch(run, a, origin, i);
+                done(i);
+              } catch (e) {
+                if (e instanceof WaitingForRunner || e instanceof BudgetStop) throw e;
+                this.rejectTurn(run, e, origin);
+                done(i);
+              }
+            })
+          );
+          const failures = results.filter((r) => r.status === "rejected");
+          if (failures.length) throw (failures.find((f) => f.reason instanceof BudgetStop) ?? failures[0]!).reason;
         } catch (e) {
+          if (e instanceof AwaitingHuman) {
+            this.persist(run, "round.awaiting_human");
+            return run;
+          }
+          if (e instanceof WaitingForRunner) {
+            run.waitingSince = now();
+            clearTimeout(this.timers.get(run.id));
+            this.timers.delete(run.id);
+            this.persist(run, "round.waiting_runner");
+            return run;
+          }
           if (e instanceof BudgetStop) stop = e.reason;
           else {
             this.rejectTurn(run, e, challenged);
           }
         }
+        delete run.dispatchingRound;
+        this.repo.put("runs", run.spaceId, run.id, run);
         stop ??= this.budget(run);
         if (!stop && pending(this.repo, run).length) {
           this.persist(run, "round.awaiting_human");
@@ -208,6 +284,7 @@ export class Negotiator {
       }
     } finally {
       this.busy.delete(run.id);
+      if (this.resumeRequested.delete(run.id)) queueMicrotask(() => this.resume(run));
     }
   }
   private rejectTurn(run: V.Run, error: unknown, origin = origins(this.repo, run)[0]) {
@@ -281,13 +358,14 @@ export class Negotiator {
     actorRole: "coordinator" | "member_proxy",
     schema: S,
     systemPrompt: string,
-    inputPayload: unknown
+    inputPayload: unknown,
+    step = "plan"
   ): Promise<Static<S>> {
     const reason = this.budget(run);
     if (reason) throw new BudgetStop(reason);
-    const result = await this.adapter.executeTurn(id, {
+    const result = await this.dispatcher.execute(run, {
       actorRole,
-      turnId: uid(),
+      turnId: run.id + "." + run.currentRound + "." + step,
       runId: run.id,
       billingMemberId: id,
       targetActorMemberId: id,
@@ -298,6 +376,24 @@ export class Negotiator {
       maxTokens: 3000,
       timeoutMs: Math.min(run.negotiationConfig.timeBudgetMs, 60000)
     });
+    if (result.status === "ask_human" && result.humanAsk && actorRole === "coordinator") {
+      const job = this.repo.get("dispatch_jobs", run.id, run.id + "." + run.currentRound + "." + step);
+      if (!job.askId)
+        this.repo.atomic(() => {
+          const msg = message(this.repo, run, {
+            kind: "ASK_HUMAN",
+            fromActor: { type: "coordinator" },
+            toActors: [{ type: "human", memberId: id }],
+            subject: run.title,
+            body: result.humanAsk!.question,
+            anchors: result.humanAsk!.contextAnchors
+          });
+          this.repo.put("dispatch_jobs", run.id, job.id, { ...job, askId: msg.id });
+        });
+      throw new AwaitingHuman();
+    }
+    if (result.status === "ask_human" && result.humanAsk && actorRole === "member_proxy")
+      return { kind: "ask", statement: result.humanAsk.question, anchors: result.humanAsk.contextAnchors } as Static<S>;
     if (!V.conforms(schema, result.structuredOutput)) throw invalidState(result.error ?? "协商输出无效");
     return result.structuredOutput;
   }
@@ -333,9 +429,12 @@ export class Negotiator {
           t.contractIds.some((id) => !this.repo.find("contracts", run.id, id)) ||
           t.status !== "PENDING" ||
           t.followUpFlags.length ||
+          t.baseSha ||
           t.completionEvidence
         )
           throw badRequest("任务归属、初始状态或条款无效");
+        checkBoundaries(t);
+        if (t.ownershipApprovals?.length || t.ownershipReview?.length) throw badRequest("草案不能预置越界确认");
         this.repo.put("tasks", run.id, t.id, { ...t, runId: run.id });
       }
       const tasks = this.repo.list("tasks", run.id),
@@ -353,39 +452,51 @@ export class Negotiator {
       for (const task of tasks) visit(task.id);
     });
   }
-  private async dispatch(run: V.Run, a: Static<typeof instruction>, origin: Origin) {
+  private async dispatch(run: V.Run, a: Static<typeof instruction>, origin: Origin, step: number) {
     const anchors = [grillAnchor(origin), ...a.anchors],
       id = a.targetMemberId,
       subject = origin.node.clauseId;
-    const ask = (body: string) =>
-      message(this.repo, run, {
+    const jobId = run.id + "." + run.currentRound + "." + step;
+    if (run.excludedMemberIds?.includes(id)) return;
+    const existing = this.repo.find("dispatch_jobs", run.id, jobId);
+    const record = (data: Parameters<typeof message>[2]) =>
+      message(this.repo, run, data, (existing?.request.turnId ?? jobId) + "." + data.kind);
+    const ask = (body: string) => {
+      const msg = record({
         kind: "ASK_HUMAN",
         fromActor: { type: "member_agent", memberId: id },
-        toActors: [{ type: "human", memberId: id }],
+        toActors: [{ type: "human", memberId: run.actingDris?.[id] ?? id }],
         subject,
         body,
         anchors
       });
+      const job = this.repo.find("dispatch_jobs", run.id, jobId);
+      if (job) this.repo.put("dispatch_jobs", run.id, jobId, { ...job, askId: msg.id });
+      return msg;
+    };
     const policy = V.evaluateDelegationPolicy(origin.tree.delegationMode, origin.node.tier);
-    if (a.kind !== "query" && ["ASK_HUMAN", "FACT_ONLY"].includes(policy)) {
-      ask(a.question);
+    if (run.actingDris?.[id] || (a.kind !== "query" && ["ASK_HUMAN", "FACT_ONLY"].includes(policy))) {
+      const msg = ask(a.question);
+      this.dispatcher.pauseForPolicy(run, id, jobId, msg);
       return;
     }
-    message(this.repo, run, {
-      kind: "CLARIFY_QUERY",
-      fromActor: { type: "coordinator" },
-      toActors: [{ type: "member_agent", memberId: id }],
-      subject,
-      body: a.question,
-      anchors
-    });
+    if (!existing)
+      record({
+        kind: "CLARIFY_QUERY",
+        fromActor: { type: "coordinator" },
+        toActors: [{ type: "member_agent", memberId: id }],
+        subject,
+        body: a.question,
+        anchors
+      });
     const result = await this.turn(
       run,
       id,
       "member_proxy",
       proxyOutput,
       "仅按个人授权和已知实证回复。fact 引用已存在的证据，concede 只可针对本人的非 HARD 边界。PROPOSED_OVERRIDE 只能返回 propose_override 作为待签收备选。无法确认时 ask。",
-      { policy, query: a, origin, ownTree: this.repo.get("grills", run.id, id) }
+      { policy, query: a, origin, ownTree: this.repo.get("grills", run.id, id) },
+      String(step)
     );
     if (result.kind === "ask") {
       ask(result.statement);
@@ -395,7 +506,7 @@ export class Negotiator {
     if (result.kind === "propose_override") {
       if (policy !== "PROPOSED_OVERRIDE" || id !== origin.tree.ownerMemberId)
         throw invalidState("当前授权不允许提出红线备选");
-      message(this.repo, run, {
+      record({
         kind: "CHALLENGE",
         subject,
         body: result.statement,
@@ -417,7 +528,7 @@ export class Negotiator {
       (!result.anchors.length || (origin.node.tier !== "OPEN_Q" && result.statement !== origin.node.statement))
     )
       throw invalidState("事实答复不得改写冻结边界");
-    message(this.repo, run, {
+    record({
       kind: result.kind === "fact" ? "QUERY_RESPONSE" : "CONCESSION_PROPOSAL",
       fromActor: { type: "member_agent", memberId: id },
       toActors: [{ type: "coordinator" }],

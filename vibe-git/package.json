@@ -24,6 +24,7 @@
     "packages/*"
   ],
   "files": [
+    "skills",
     "apps/cli/dist",
     "apps/host/dist",
     "apps/web/dist-agile",
@@ -54,7 +55,8 @@
     "ajv": "^8.20.0",
     "@deepseek-ai/dsh-host-directory-picker-native": "^0.1.0-rc.8",
     "@vibe-git/protocol": "^0.1.0",
-    "fastify": "^5.6.0"
+    "fastify": "^5.6.0",
+    "ws": "^8.23.2"
   },
   "devDependencies": {
     "@types/node": "^24.5.2",

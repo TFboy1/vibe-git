@@ -3,6 +3,7 @@ import { computed, ref } from "vue";
 import type { v30 as V } from "@vibe-git/protocol";
 import { useVNext, modes, roles, tiers, statuses, type Exchange } from "./store";
 import DecisionPanel from "./DecisionPanel.vue";
+import ExecutionPanel from "./ExecutionPanel.vue";
 import SpecPanel from "./SpecPanel.vue";
 import EvidenceLink from "./EvidenceLink.vue";
 const s = useVNext(),
@@ -215,8 +216,9 @@ function anchors(n: V.BoundaryNode, e: Event) {
       <div v-for="a in facts"><EvidenceLink :anchor="a" source /></div>
     </details>
     <DecisionPanel v-for="card in d.cards" :key="card.id" :card="card" /><SpecPanel v-if="d.spec" :spec="d.spec" />
+    <ExecutionPanel />
     <button
-      v-if="run.status === 'FROZEN_EXECUTING' && run.sponsorMemberId === m.id"
+      v-if="run.status === 'FROZEN_EXECUTING' && !d.tasks.length && run.sponsorMemberId === m.id"
       @click="s.act(() => s.api(s.runBase + '/close', 'POST', { status: 'COMPLETED' }))"
     >
       标记执行完成

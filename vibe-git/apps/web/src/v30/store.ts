@@ -27,6 +27,7 @@ async function api<T>(path: string, method: Verb = "GET", body?: unknown): Promi
   return data;
 }
 export interface SpaceData {
+  ownershipReviews: {runId:string;taskId:string;title:string;headSha:string;paths:string[]}[];
   space: V.Space;
   member: V.Member;
   members: V.Member[];
@@ -40,6 +41,9 @@ export interface Exchange {
   input: string;
 }
 export interface RunData {
+  jobs: Pick<V.NegotiationDispatchJob,"id"|"targetMemberId"|"billingMemberId"|"status"|"updatedAt">[];
+  tasks: V.WorkstreamTask[];
+  signals: V.TaskSignal[];
   run: V.Run;
   trees: V.GrillTree[];
   messages: V.NegotiationMessage[];

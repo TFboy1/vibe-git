@@ -1,10 +1,11 @@
+import { isDeepStrictEqual } from "node:util";
 import { EventEmitter } from "node:events";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { v30 as V } from "@vibe-git/protocol";
 import type { Static, TSchema } from "@sinclair/typebox";
 import { afterCommit, transaction } from "../db/database.js";
-import { badRequest, forbidden, notFound } from "../domain/errors.js";
+import { badRequest, forbidden, invalidState, notFound } from "../domain/errors.js";
 
 export const uid = randomUUID;
 export const now = () => new Date().toISOString();
@@ -28,6 +29,10 @@ const entities = {
   clauses: V.CanonicalClause,
   contracts: V.InterfaceContractV30,
   tasks: V.WorkstreamTask,
+  byok_configs: V.ComputeBackendSpec,
+  dispatch_jobs: V.NegotiationDispatchJob,
+  local_runners: V.LocalRunnerSession,
+  task_signals: V.TaskSignal,
   signoffs: V.SignoffRecord
 };
 type Entity = keyof typeof entities;
@@ -69,6 +74,8 @@ export class Repository {
         provider TEXT NOT NULL,model TEXT NOT NULL,input INTEGER NOT NULL,output INTEGER NOT NULL,status TEXT NOT NULL,createdAt TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS v30_usage_run ON v30_usage(runId,role);
       CREATE TABLE IF NOT EXISTS v30_snapshots(runId TEXT PRIMARY KEY,data TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS v30_submissions(runId TEXT,memberId TEXT,submissionId TEXT,digest TEXT, PRIMARY KEY(runId,memberId));
+      CREATE TABLE IF NOT EXISTS v30_round_steps(runId TEXT, round INTEGER, step INTEGER, PRIMARY KEY(runId,round,step));
       CREATE TABLE IF NOT EXISTS v30_interviews(runId TEXT,memberId TEXT,data TEXT NOT NULL,PRIMARY KEY(runId,memberId));
       CREATE TRIGGER IF NOT EXISTS v30_ledger_no_update BEFORE UPDATE ON v30_ledger BEGIN SELECT RAISE(ABORT,'immutable ADR'); END;
       CREATE TRIGGER IF NOT EXISTS v30_ledger_no_replace BEFORE INSERT ON v30_ledger WHEN EXISTS
@@ -94,6 +101,43 @@ export class Repository {
     return row;
   }
   put<K extends Entity>(table: K, scope: string, id: string, row: Row<K>) {
+    if (
+      table === "tasks" &&
+      this.db.prepare("SELECT 1 FROM v30_runs WHERE id=? AND json_extract(data,'$.frozenAt') IS NOT NULL").get(scope)
+    ) {
+      const previous = this.find("tasks", scope, id),
+        next = row as V.WorkstreamTask;
+      const boundary = ({
+        status,
+        followUpFlags,
+        completionEvidence,
+        ownershipApprovals,
+        ownershipReview,
+        baseSha,
+        ...rest
+      }: V.WorkstreamTask) => rest;
+      if (
+        !previous ||
+        !isDeepStrictEqual(boundary(previous), boundary(next)) ||
+        (previous.baseSha && previous.baseSha !== next.baseSha)
+      )
+        throw invalidState("冻结的任务边界与已领取基线不可修改");
+    }
+    if (
+      table === "contracts" &&
+      this.db.prepare("SELECT 1 FROM v30_runs WHERE id=? AND json_extract(data,'$.frozenAt') IS NOT NULL").get(scope)
+    )
+      throw invalidState("冻结的接口契约不可修改");
+    if (
+      table === "clauses" &&
+      this.db
+        .prepare(
+          `SELECT 1 FROM v30_runs r JOIN v30_snapshots s ON r.id=s.runId,
+      json_each(s.data,'$.deltaClauseIds') c WHERE r.scope=? AND json_extract(r.data,'$.status')='FROZEN_EXECUTING' AND c.value=?`
+        )
+        .get(scope, id)
+    )
+      throw invalidState("执行中的条款不可修改");
     check(entities[table], row);
     const update =
       table === "ledger" || table === "grills" ? "" : " ON CONFLICT(scope,id) DO UPDATE SET data=excluded.data";

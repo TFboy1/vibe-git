@@ -237,9 +237,37 @@ export type CanonicalClause = Static<typeof CanonicalClause>;
 export const NegotiationConfig = object({
   maxRounds: T.Integer({ minimum: 1, maximum: 3 }),
   softOfflineTimeoutSec: positive,
+  hardOfflineTimeoutSec: optional(positive),
   tokenBudget: positive,
   timeBudgetMs: positive
 });
+export const CrossRunOverlapWarning = object({
+  conflictingRunId: str,
+  ownedPaths: ids,
+  touchedModuleIds: ids,
+  contractIds: ids
+});
+export type CrossRunOverlapWarning = Static<typeof CrossRunOverlapWarning>;
+export const OverlapResolution = T.Union([
+  object({
+    action: T.Literal("declare_dependency"),
+    dependsOnRunIds: T.Array(str, { minItems: 1, uniqueItems: true })
+  }),
+  object({
+    action: T.Literal("adjust_boundaries"),
+    tasks: T.Array(
+      object({
+        taskId: str,
+        ownedPaths: ids,
+        excludedPaths: ids,
+        touchedModuleIds: ids,
+        contractIds: ids
+      }),
+      { minItems: 1 }
+    )
+  })
+]);
+export type OverlapResolution = Static<typeof OverlapResolution>;
 export const Run = object({
   id: str,
   spaceId: str,
@@ -249,6 +277,9 @@ export const Run = object({
   participantMemberIds: ids,
   parentRunId: optional(nullable),
   dependsOnRunIds: ids,
+  overlapWarnings: optional(T.Array(CrossRunOverlapWarning)),
+  actingDris: optional(T.Record(T.String(), str)),
+  excludedMemberIds: optional(ids),
   status: choice(
     "GRILLING",
     "NEGOTIATING",
@@ -267,6 +298,8 @@ export const Run = object({
   completedAt: optional(nullable),
   budget: BudgetState,
   rounds: T.Array(NegotiationRoundRecord),
+  dispatchingRound: optional(T.Boolean()),
+  waitingSince: optional(str),
   roundBaseline: optional(object({ questions: count, conflicts: count, facts: count }))
 });
 export type Run = Static<typeof Run>;
@@ -284,31 +317,36 @@ export const InterfaceContractV30 = object({
   evidenceAnchors: T.Array(FactAnchor, { minItems: 1 })
 });
 export type InterfaceContractV30 = Static<typeof InterfaceContractV30>;
+export const CompletionEvidence = object({
+  baseSha: str,
+  headSha: str,
+  changedPaths: ids,
+  ownershipViolations: ids,
+  resolvedViolations: optional(T.Array(object({ path: str, target: nullable }))),
+  commandResults: T.Array(object({ command: str, exitCode: T.Integer(), summary: T.String(), sha256: optional(str) })),
+  verifiedAt: str
+});
+export type CompletionEvidence = Static<typeof CompletionEvidence>;
 export const WorkstreamTask = object({
   id: str,
   runId: str,
   assigneeMemberId: str,
   repoId: optional(nullable),
   worktreeBranch: optional(nullable),
+  baseSha: optional(str),
   title: str,
   clauseIds: ids,
   contractIds: ids,
   dependencies: T.Array(object({ upstreamTaskId: str, mode: choice("HARD", "CONTRACT"), contractId: optional(str) })),
+  touchedModuleIds: optional(ids),
   ownedPaths: ids,
   excludedPaths: ids,
   verificationCommands: ids,
   status: choice("PENDING", "READY", "IN_PROGRESS", "BLOCKED", "AWAITING_VERIFY", "DONE"),
   followUpFlags: T.Array(object({ id: str, summary: str, anchors: T.Array(FactAnchor), createdAt: str })),
-  completionEvidence: optional(
-    object({
-      baseSha: str,
-      headSha: str,
-      changedPaths: ids,
-      ownershipViolations: ids,
-      commandResults: T.Array(object({ command: str, exitCode: T.Integer(), summary: str })),
-      verifiedAt: str
-    })
-  )
+  completionEvidence: optional(CompletionEvidence),
+  ownershipReview: optional(T.Array(object({ path: str, memberIds: ids }))),
+  ownershipApprovals: optional(T.Array(object({ memberId: str, note: str, paths: ids, headSha: str })))
 });
 export type WorkstreamTask = Static<typeof WorkstreamTask>;
 export const SignoffRecord = object({ runId: str, memberId: str, specHash: str, signedAt: str });
@@ -415,6 +453,8 @@ export const ComputeTurnRequest = object({
   runId: str,
   billingMemberId: str,
   targetActorMemberId: str,
+  sponsorMemberId: optional(str),
+  humanReply: optional(object({ turnId: str, answer: str })),
   actorRole: choice("coordinator", "member_proxy", "local_grill", "ambiguity_checker"),
   systemPrompt: str,
   inputPayload: T.Unknown(),
@@ -440,6 +480,85 @@ export interface MemberComputeAdapter {
   executeTurn(memberId: string, req: ComputeTurnRequest): Promise<ComputeTurnResult>;
   cancelTurn(turnId: string): Promise<void>;
 }
+export const DispatchJobStatus = choice(
+  "DISPATCHING",
+  "RUNNING_SERVER_PROXY",
+  "RUNNING_LOCAL_RUNNER",
+  "QUEUED_OFFLINE",
+  "WAITING_WAKEUP",
+  "PAUSED_ASK_HUMAN",
+  "COMPLETED",
+  "TIMED_OUT_ESCALATED"
+);
+export type DispatchJobStatus = Static<typeof DispatchJobStatus>;
+export const RunnerKind = choice("codex_local", "orca_orchestration");
+export const LocalRunnerSession = object({ id: str, spaceId: str, memberId: str, kind: RunnerKind, heartbeatAt: str });
+export type LocalRunnerSession = Static<typeof LocalRunnerSession>;
+export const NegotiationDispatchJob = object({
+  id: str,
+  runId: str,
+  targetMemberId: str,
+  billingMemberId: str,
+  sponsorMemberId: str,
+  status: DispatchJobStatus,
+  request: ComputeTurnRequest,
+  result: optional(ComputeTurnResult),
+  askId: optional(str),
+  policyOnly: optional(T.Boolean()),
+  runnerId: optional(str),
+  claimId: optional(str),
+  createdAt: str,
+  updatedAt: str,
+  softDeadline: str,
+  hardDeadline: str
+});
+export type NegotiationDispatchJob = Static<typeof NegotiationDispatchJob>;
+export const RunnerJobClaim = object({ runnerId: str, jobId: str });
+export type RunnerJobClaim = Static<typeof RunnerJobClaim>;
+export const RunnerJobResult = object({ runnerId: str, jobId: str, claimId: str, result: ComputeTurnResult });
+export type RunnerJobResult = Static<typeof RunnerJobResult>;
+export const TaskSignal = object({
+  id: str,
+  runId: str,
+  taskId: str,
+  memberId: str,
+  kind: choice("FLAG_FOLLOWUP", "FATAL_BLOCKER"),
+  summary: str,
+  anchors: T.Array(FactAnchor),
+  notifiedMemberIds: ids,
+  childRunId: optional(str),
+  createdAt: str
+});
+export type TaskSignal = Static<typeof TaskSignal>;
+export const AbortAndRealignResult = object({ abortedRun: Run, replacementRun: Run, blockerIds: ids });
+export type AbortAndRealignResult = Static<typeof AbortAndRealignResult>;
+export const GrillDraft = object({
+  nodes: GrillTree.properties.nodes,
+  delegationMode: DelegationMode,
+  attachedDocIds: ids
+});
+export const GrillPrepareReceipt = object({
+  submissionId: str,
+  sha256: GrillTree.properties.sha256,
+  preview: GrillDraft
+});
+export type GrillPrepareReceipt = Static<typeof GrillPrepareReceipt>;
+/** Stable bytes shared by local preparation and Host receipt verification. */
+export function grillSubmissionBytes(runId: string, memberId: string, draft: Static<typeof GrillDraft>) {
+  return JSON.stringify({ runId, memberId, draft }, (_key, v: unknown) =>
+    v && typeof v === "object" && !Array.isArray(v)
+      ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+      : v
+  );
+}
+export const effectiveSigners = (run: Run) => [
+  ...new Set(
+    run.participantMemberIds
+      .filter((id) => !run.excludedMemberIds?.includes(id))
+      .map((id) => run.actingDris?.[id] ?? id)
+  )
+];
+export { normalizeOwnershipPath, checkPathOwnership, ownsPath } from "./v30-paths.js";
 const validator = new Ajv({ strict: false });
 const compiled = new Map<string, ValidateFunction>();
 export function conforms<S extends TSchema>(schema: S, value: unknown): value is Static<S> {

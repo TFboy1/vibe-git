@@ -21,12 +21,10 @@ import { decide, proposeD } from "./decisions.js";
 import { context, freezeTree, interview } from "./grill.js";
 import { humanReply, Negotiator } from "./negotiation.js";
 import { check, now, Repository, uid } from "./repository.js";
+import { completeRun, ownershipInbox } from "./guardrails.js";
+import { executionRoutes, type Path } from "./execution-routes.js";
 import { freeze, sign, specView } from "./spec.js";
 
-type Path = {
-  Params: { spaceId: string; runId: string; cardId: string; repoId: string; docId: string };
-  Querystring: { cursor?: string; revision?: string };
-};
 const spacePath = "/spaces/:spaceId",
   runPath = spacePath + "/runs/:runId",
   cardPath = runPath + "/cards/:cardId";
@@ -58,7 +56,7 @@ export async function routes(
     adapter = new ApiKeyAdapter(repo, vault, transport, index),
     engine = new Negotiator(repo, adapter);
   app.addHook("onClose", async () => {
-    engine.close();
+    await engine.close();
     await mirrors.close();
   });
   // A terminated host cannot finish an in-flight provider call. Keep the draft editable on restart.
@@ -137,6 +135,7 @@ export async function routes(
     if (!run.participantMemberIds.includes(member.id)) throw forbidden("仅本 Run 参与成员可访问");
     return { member, run };
   };
+  executionRoutes(app, repo, engine, exporter, me, session);
   const join = (
     q: FastifyRequest,
     reply: FastifyReply,
@@ -209,7 +208,9 @@ export async function routes(
     endpoint(spec);
     return repo.atomic(() => {
       vault.bind(m.id, b.apiKey);
-      m.computeBackend = { primary: spec };
+      repo.put("byok_configs", m.spaceId, m.id, spec);
+      if (m.computeBackend.primary.kind === "api_key") m.computeBackend = { primary: spec };
+      else if (m.computeBackend.fallback) m.computeBackend.fallback = spec;
       repo.put("members", m.spaceId, m.id, m);
       repo.event(m.spaceId, null, "credential.bound", m.id);
       return { masked: "••••••••", member: m };
@@ -221,6 +222,7 @@ export async function routes(
     return {
       space: repo.get("spaces", "", s),
       member: m,
+      ownershipReviews: ownershipInbox(repo, m),
       members: repo.list("members", s),
       runs: repo.list("runs", s),
       ledger: repo.list("ledger", s),
@@ -283,6 +285,11 @@ export async function routes(
         }),
         q.body
       );
+    if (
+      b.negotiationConfig.hardOfflineTimeoutSec !== undefined &&
+      b.negotiationConfig.hardOfflineTimeoutSec <= (b.negotiationConfig.softOfflineTimeoutSec ?? 30)
+    )
+      throw badRequest("硬超时必须晚于软超时");
     for (const id of b.participantMemberIds) repo.get("members", s, id);
     for (const id of [...(b.dependsOnRunIds ?? []), ...(b.parentRunId ? [b.parentRunId] : [])]) repo.get("runs", s, id);
     const run: V.Run = {
@@ -310,6 +317,16 @@ export async function routes(
     const { member, run } = session(q);
     return {
       run,
+      jobs: repo.list("dispatch_jobs", run.id).map(({ id, targetMemberId, billingMemberId, status, updatedAt }) => ({
+        id,
+        targetMemberId,
+        billingMemberId,
+        status,
+        updatedAt
+      })),
+      tasks: repo.list("tasks", run.id),
+      signals: repo.list("task_signals", run.id),
+      centralFacts: index.semantic(run.spaceId, { query: run.objective.slice(0, 4096), limit: 8 }),
       trees: repo.list("grills", run.id),
       messages: repo.list("messages", run.id),
       cards: repo.list("cards", run.id),
@@ -341,7 +358,7 @@ export async function routes(
   app.post<Path>(runPath + "/reply", async (q) => {
     const { member, run } = session(q),
       b = check(V.object({ askId: V.str, answer: V.str }), q.body);
-    repo.atomic(() => humanReply(repo, run, member.id, b.askId, b.answer));
+    repo.atomic(() => engine.dispatcher.humanAnswered(run, humanReply(repo, run, member.id, b.askId, b.answer)));
     return engine.drive(run.spaceId, run.id, member.id);
   });
   app.post<Path>(cardPath + "/custom", async (q) => {
@@ -382,14 +399,7 @@ export async function routes(
   app.post<Path>(runPath + "/freeze", async (q) => {
     const { member, run } = session(q);
     const result = repo.atomic(() => freeze(repo, run, member));
-    if (result.status === "FROZEN_EXECUTING" && exporter.config(run.spaceId)?.autoExport) {
-      try {
-        return { ...result, gitExport: await exporter.run(run.spaceId) };
-      } catch {
-        return { ...result, gitExportError: "Run 已冻结，Git 导出失败，请在知识与导出面板重试" };
-      }
-    }
-    return result;
+    return exporter.afterFreeze(run.spaceId, result, result.status === "FROZEN_EXECUTING");
   });
   app.post<Path>(runPath + "/close", async (q) => {
     const { member, run } = session(q),
@@ -400,6 +410,11 @@ export async function routes(
       ["NEGOTIATING", "ABORTED", "COMPLETED"].includes(run.status)
     )
       throw invalidState("当前状态无法关闭");
+    if (status === "COMPLETED") {
+      const frozen: string[] = [];
+      const result = repo.atomic(() => completeRun(repo, run, frozen));
+      return exporter.afterFreeze(run.spaceId, result, frozen.length > 0);
+    }
     run.status = status;
     run.completedAt = now();
     return repo.atomic(() => {

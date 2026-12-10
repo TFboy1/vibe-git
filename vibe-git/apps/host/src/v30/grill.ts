@@ -109,9 +109,10 @@ export function freezeTree(
   member: V.Member,
   nodes: V.BoundaryNode[],
   delegationMode: V.DelegationMode,
-  attachedDocIds: string[]
+  attachedDocIds: string[],
+  localInterview = false
 ) {
-  if (run.status !== "GRILLING" || repo.find("grills", run.id, member.id) || !history(repo, run, member).length)
+  if (run.status !== "GRILLING" || repo.find("grills", run.id, member.id) || (!localInterview && !history(repo, run, member).length))
     throw invalidState("需要完成本人访谈并提交一次边界树");
   for (const docId of attachedDocIds) repo.get("documents", run.spaceId, docId);
   const parents = new Map(nodes.map((n) => [n.id, n.parentId]));
