@@ -41,6 +41,8 @@ function usage(): string {
   vibe-git preference show [项目目录] | set assisted|automatic [项目目录]
   vibe-git compute status | use codex | use api <模型名> [Base-URL] | test
   vibe-git project list | switch <项目目录>
+  vibe-git start [--no-open]    一键启动（或复用）vNext 控制面并打开浏览器
+  vibe-git open [--legacy]      打开工作台（自动连接或启动 vNext；--legacy 打开旧版面板）
   vibe-git mcp                  启动本地 stdio MCP 服务
   vibe-git v30 runner           连接本人本机算力
   vibe-git v30 migrate-v20      归档旧房间（--list 查看归档）
@@ -225,6 +227,13 @@ function openUrl(url: string): void {
 
 async function main(): Promise<void> {
   const [group, action, third, fourth] = args;
+  if (group === "start" || group === "vnext") {
+    const { ensureVNextHost } = await import("./v30-launch.js");
+    const launched = await ensureVNextHost();
+    if (!args.includes("--no-open")) openUrl(launched.url);
+    out(`${launched.started ? "已启动" : "已连接"} Vibe-Git vNext：${launched.url}${launched.pid ? `（PID ${launched.pid}）` : ""}`);
+    return;
+  }
   if(group==="mcp"){await (await import("./v30-mcp.js")).serveMcp();return}
   if(group==="v30" && action==="runner"){await (await import("./v30-runner.js")).runRunner();return}
   if (group === "v30" && action === "migrate-v20") {
@@ -290,6 +299,36 @@ async function main(): Promise<void> {
     const config = await loadConfig(false); await stopDaemon(config); await rm(configPath(), { force: true }); out("已断开并移除本机节点配置"); return;
   }
   if (group === "open") {
+    const legacyOnly = args.includes("--legacy");
+    const noOpen = args.includes("--no-open");
+    if (!legacyOnly) {
+      const { ensureVNextHost, probeVNextHost, resolveVNextTarget } = await import("./v30-launch.js");
+      const target = resolveVNextTarget();
+      const running = await probeVNextHost(target.probeBase);
+      if (running) {
+        if (!noOpen) openUrl(target.vnextUrl);
+        out(`已在本机浏览器中打开 Vibe-Git vNext：${target.vnextUrl}`);
+        return;
+      }
+      const config = await loadConfig(false);
+      const panel = await readJson<{ port: number; pid: number }>(localPanelPath());
+      if (config && panel && isAlive(panel.pid)) {
+        try {
+          const response = await fetch(`http://127.0.0.1:${panel.port}/_local/ticket`,
+            { method: "POST", headers: { "x-vibe-git-control": config.nodeToken } });
+          if (response.ok) {
+            const legacyUrl = (await response.json() as { url: string }).url;
+            if (!noOpen) openUrl(legacyUrl);
+            out("已在本机浏览器中打开 Vibe-Git；Codex 对话只在此电脑可用");
+            return;
+          }
+        } catch { /* fall through to vNext startup */ }
+      }
+      const launched = await ensureVNextHost();
+      if (!noOpen) openUrl(launched.url);
+      out(`已自动启动并打开 Vibe-Git vNext：${launched.url}${launched.pid ? `（PID ${launched.pid}）` : ""}`);
+      return;
+    }
     const config = await loadConfig(); if (!config) return;
     let panel = await readJson<{ port: number; pid: number }>(localPanelPath());
     if (!panel || !isAlive(panel.pid)) { await spawnDaemon(config); panel = null; }
@@ -307,7 +346,7 @@ async function main(): Promise<void> {
       await new Promise((delay) => setTimeout(delay, 250));
     }
     if (!url) throw new Error("本机面板尚未就绪，请检查 vibe-git logs");
-    openUrl(url); out("已在本机浏览器中打开 Vibe-Git；Codex 对话只在此电脑可用"); return;
+    if (!noOpen) openUrl(url); out("已在本机浏览器中打开 Vibe-Git；Codex 对话只在此电脑可用"); return;
   }
   if (group === "codex") {
     if (action === "bind") {
