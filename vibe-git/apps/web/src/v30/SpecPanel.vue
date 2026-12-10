@@ -7,6 +7,10 @@ const p = defineProps<{ spec: V.ZeroTranslationSpecView }>(),
   s = useVNext(),
   highlight = ref(true);
 const signed = computed(() => p.spec.signoffs.some((x) => x.memberId === s.data?.member.id));
+async function freeze() {
+  const result = await s.api<{ gitExportError?: string }>(s.runBase + "/freeze", "POST");
+  if (result.gitExportError) s.error = result.gitExportError;
+}
 </script>
 <template>
   <section class="vn-panel">
@@ -72,7 +76,7 @@ const signed = computed(() => p.spec.signoffs.some((x) => x.memberId === s.data?
         {{ signed ? "本人已签收" : "我已核对原文、让步和契约，显式签收" }}</button><button
         v-if="s.detail.run.sponsorMemberId === s.data?.member.id"
         :disabled="s.busy || spec.signoffs.length !== spec.requiredMemberIds.length"
-        @click="s.act(() => s.api(s.runBase + '/freeze', 'POST'))"
+        @click="s.act(freeze)"
       >
         冻结 Run 并写入 ADR
       </button>

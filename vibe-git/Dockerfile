@@ -10,6 +10,7 @@ COPY . .
 RUN npm run build && npm prune --omit=dev
 
 FROM node:24-bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends git openssh-client ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /srv/vibe-git
 ENV NODE_ENV=production VIBE_GIT_DATA_DIR=/var/lib/vibe-git HOST=0.0.0.0 PORT=8787
 COPY --from=build /srv/vibe-git/node_modules ./node_modules

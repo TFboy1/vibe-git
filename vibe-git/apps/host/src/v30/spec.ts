@@ -1,6 +1,7 @@
 import { v30 as V } from "@vibe-git/protocol";
 import { invalidState, forbidden } from "../domain/errors.js";
 import { type Repository, hash, now } from "./repository.js";
+import { requireAnchor } from "./docs-index.js";
 
 export interface Origin {
   tree: V.GrillTree;
@@ -15,25 +16,9 @@ export const grillAnchor = ({ tree, node }: Origin): V.FactAnchor => ({
 export function origins(repo: Repository, run: V.Run) {
   return repo.list("grills", run.id).flatMap((tree) => tree.nodes.map((node) => ({ tree, node })));
 }
-export function assertAnchor(repo: Repository, run: V.Run, a: V.FactAnchor) {
-  if (
-    a.kind === "grill" &&
-    !repo.list("grills", run.id).some((t) => t.id === a.grillTreeId && t.nodes.some((n) => n.id === a.nodeId))
-  )
-    throw invalidState("引用的边界节点不存在");
-  if (a.kind === "clause") {
-    const clause = repo.find("clauses", run.spaceId, a.clauseId);
-    if (!clause || a.revision > clause.revision) throw invalidState("引用的条款版本不存在");
-  }
-  if (a.kind === "code" && a.endLine < a.startLine) throw invalidState("代码行号范围无效");
-}
-// Until the central index is available, code/document evidence must be attested by a participant.
+export const assertAnchor = requireAnchor;
 export function checkEvidence(repo: Repository, run: V.Run, anchors: V.FactAnchor[]) {
-  const known = new Set(origins(repo, run).flatMap((o) => o.node.supportingAnchors.map(keyOf)));
-  for (const a of anchors) {
-    assertAnchor(repo, run, a);
-    if ((a.kind === "code" || a.kind === "doc") && !known.has(keyOf(a))) throw invalidState("外部证据未经参与者确认");
-  }
+  for (const anchor of anchors) requireAnchor(repo, run, anchor);
 }
 export function statements(repo: Repository, run: V.Run) {
   const messages = repo.list("messages", run.id).reverse();
@@ -83,6 +68,7 @@ function compile(repo: Repository, run: V.Run): Snapshot {
     if (card && !card.selectedOutcome) throw invalidState("仍有未裁决决策卡");
     const evidence = [
       ...group.flatMap((o) => [grillAnchor(o), ...o.node.supportingAnchors]),
+      ...(card?.evidenceAnchors ?? []),
       ...messages.filter((m) => m.subject === id).flatMap((m) => m.anchors)
     ];
     clauses.set(id, {
@@ -197,6 +183,7 @@ export function freeze(repo: Repository, run: V.Run, member: V.Member) {
     for (const { option, reason } of card?.rejectedProposals ?? []) alternatives.push({ option, reason });
     if (card?.customOptionD && card.customOptionD.statement !== clause.canonicalText)
       alternatives.push({ option: card.customOptionD.statement, reason: card.selectedOutcome!.rationale });
+    checkEvidence(repo, run, clause.evidenceAnchors);
     repo.put("ledger", run.spaceId, id, {
       id,
       spaceId: run.spaceId,

@@ -10,6 +10,12 @@ Docker 默认仅在本机监听，并使用 `workspace` 卷持久化 SQLite 和�
 
 Vibe-Git 是一个 **CLI 主导、网页观察** 的多人 Codex 协作控制面。队长只启动一个 Host 和 Cloudflare Quick Tunnel；每位成员从自己的 Git 工作区连接，不需要填写项目名称、成员名字或固定 A/B/C 身份。
 
+### vNext 知识与导出
+
+在「知识与导出」添加仓库，选择对齐使用的分支。首次添加会同步，后续可手动同步、设置间隔，或将页面显示的 Webhook 地址和签名密钥配置为 GitHub、GitLab 或 Gitea 的 JSON 推送事件。Host 需要 Git；安装 ripgrep 可加速精确检索，缺少时会自动使用 Node.js。文本索引处理 1 MiB 以内的 UTF-8 文件。Markdown 会按章节保留修订，页面也支持单独上传 PRD。
+
+本地 Git 仓库放在 Host 数据目录的 `git-remotes/` 下，也可通过 `VIBE_GIT_LOCAL_GIT_ROOT` 指定允许使用的仓库父目录。HTTPS 私有镜像可绑定只读 Access Token，SSH 镜像可绑定 Deploy Key 并在宿主机预配对应的 known_hosts。导出使用独立目标地址，可使用本地 bare 仓库或宿主机有推送权限的 SSH 远程。开启自动导出后，冻结 Run 会把规范和 ADR 推送到配置的分支，默认是 `docs/vibe-git-spec`。若推送失败，已冻结的决议仍可在恢复访问后手动导出。
+
 ## 安装后，一句话开始
 
 安装并加载当前源码随附的 Skill 后，在你的产品项目里对 Codex 说：

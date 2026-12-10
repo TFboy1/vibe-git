@@ -63,6 +63,9 @@ export class Vault {
       .run(memberId, seal(this.kek, dek, "dek:" + memberId), seal(dek, Buffer.from(credential), "key:" + memberId));
     dek.fill(0);
   }
+  remove(id: string) {
+    this.repo.db.prepare("DELETE FROM v30_vault WHERE memberId=?").run(id);
+  }
   read(memberId: string) {
     const row = this.repo.db.prepare("SELECT * FROM v30_vault WHERE memberId=?").get(memberId);
     if (!row) throw new Error("成员尚未绑定个人 API Key");

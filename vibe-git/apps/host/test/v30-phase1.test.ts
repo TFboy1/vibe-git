@@ -1,4 +1,5 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -20,10 +21,10 @@ afterEach(async () => {
   for (const db of dbs.splice(0)) db.close();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true, maxRetries: 3 });
 });
-const code: V.FactAnchor = {
+const code: Extract<V.FactAnchor, { kind: "code" }> = {
   kind: "code",
   repoId: "api",
-  commitSha: "abdc123",
+  commitSha: "",
   path: "src/state.ts",
   startLine: 2,
   endLine: 5
@@ -284,6 +285,15 @@ async function fixture(scenario: Scenario = "closed-loop") {
     expect(bound.json().masked).toBe("••••••••");
   }
   const pm = users[0]!;
+  // Phase 2 checks code evidence against immutable Git objects. Give the original scenario a real baseline.
+  const source = join(root, "git-remotes", "api");
+  mkdirSync(join(source, "src"), { recursive: true });
+  writeFileSync(join(source, "src/state.ts"), "// 状态 API\nexport function state() {\n  // 响应\n  return {}\n}\n", "utf8");
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: source, windowsHide: true, stdio: "ignore" });
+  git("init", "-b", "main");
+  git("add", ".");
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "commit", "-m", "state");
+  code.commitSha = (await req("POST", base + "/mirrors", { repoId: "api", remote: source }, pm)).json().commitSha;
   async function run(
     participants: User[] = users,
     config: Partial<V.Run["negotiationConfig"]> = {},

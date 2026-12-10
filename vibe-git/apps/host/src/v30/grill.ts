@@ -1,7 +1,7 @@
 import { Type as T } from "@sinclair/typebox";
 import { v30 as V } from "@vibe-git/protocol";
 import { badRequest, invalidState } from "../domain/errors.js";
-import { ApiKeyAdapter } from "./compute.js";
+import { ApiKeyAdapter, readOnlyTools } from "./compute.js";
 import { hash, now, uid, type Repository } from "./repository.js";
 import { assertAnchor } from "./spec.js";
 
@@ -26,14 +26,12 @@ export function context(repo: Repository, run: V.Run, member: V.Member) {
     clauses,
     adrs: repo.list("ledger", run.spaceId).slice(-12).reverse(),
     exchanges: history(repo, run, member),
-    publicBoundaries: repo
-      .list("grills", run.id)
-      .flatMap((tree) =>
-        tree.nodes.map((node) => ({
-          statement: node.statement,
-          anchor: { kind: "grill", grillTreeId: tree.id, nodeId: node.id }
-        }))
-      )
+    publicBoundaries: repo.list("grills", run.id).flatMap((tree) =>
+      tree.nodes.map((node) => ({
+        statement: node.statement,
+        anchor: { kind: "grill", grillTreeId: tree.id, nodeId: node.id }
+      }))
+    )
   };
 }
 export const interviewOutput = V.object({
@@ -78,14 +76,19 @@ export async function interview(
       roles: member.roles,
       ownedModuleIds: member.ownedModuleIds,
       facts,
+      centralFacts: adapter.index.semantic(run.spaceId, {
+        query: (run.objective + " " + input).slice(0, 4096),
+        limit: 8
+      }),
       input
     },
     outputSchema: interviewOutput,
-    readOnlyTools: [],
+    readOnlyTools,
     maxTokens: 2200,
     timeoutMs: 45000
   });
   if (!V.conforms(interviewOutput, result.structuredOutput)) throw invalidState(result.error ?? "访谈未返回有效边界");
+  for (const node of result.structuredOutput.nodes) node.supportingAnchors.forEach((a) => assertAnchor(repo, run, a));
   const exchange = { mode, input, ...result.structuredOutput };
   return repo.atomic(() => {
     if (
@@ -110,6 +113,7 @@ export function freezeTree(
 ) {
   if (run.status !== "GRILLING" || repo.find("grills", run.id, member.id) || !history(repo, run, member).length)
     throw invalidState("需要完成本人访谈并提交一次边界树");
+  for (const docId of attachedDocIds) repo.get("documents", run.spaceId, docId);
   const parents = new Map(nodes.map((n) => [n.id, n.parentId]));
   if (parents.size !== nodes.length) throw badRequest("节点 ID 重复");
   for (const n of nodes) {

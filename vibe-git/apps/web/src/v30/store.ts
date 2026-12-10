@@ -15,7 +15,7 @@ export const statuses: Record<V.Run["status"], string> = {
   COMPLETED: "已完成",
   ABORTED: "已中止"
 };
-type Verb = "GET" | "POST" | "PUT" | "PATCH";
+type Verb = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 async function api<T>(path: string, method: Verb = "GET", body?: unknown): Promise<T> {
   const res = await fetch("/api/v30" + path, {
     method,
@@ -178,6 +178,7 @@ export const useVNext = defineStore("v30", () => {
     runBase,
     refresh,
     stop,
+    fail,
     enter,
     selectRun,
     act,

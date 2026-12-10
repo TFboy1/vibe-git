@@ -3,9 +3,10 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue"
 import type { v30 as V } from "@vibe-git/protocol";
 import { modes, roles, statuses, useVNext } from "./store";
 import RunWorkbench from "./RunWorkbench.vue";
+import KnowledgePanel from "./KnowledgePanel.vue";
 import "./vnext.css";
 const s = useVNext(),
-  tab = ref<"runs" | "team" | "ledger">("runs"),
+  tab = ref<"runs" | "team" | "ledger" | "knowledge">("runs"),
   setup = ref(false),
   createRun = ref(false);
 const invite = new URLSearchParams(location.hash.slice(1)),
@@ -156,11 +157,12 @@ async function start() {
     </form>
     <template v-if="s.data && !setup">
       <nav class="vn-tabs">
-        <button v-for="item in ['runs', 'team', 'ledger'] as const" :aria-pressed="tab === item" @click="tab = item">
-          {{ { runs: "Run 看板", team: "成员与算力", ledger: "现行规范与 ADR" }[item] }}</button><small
+        <button v-for="item in ['runs', 'team', 'knowledge', 'ledger'] as const" :aria-pressed="tab === item" @click="tab = item">
+          {{ { runs: "Run 看板", team: "成员与算力", knowledge: "知识与导出", ledger: "现行规范与 ADR" }[item] }}</button><small
           >{{ s.live ? "实时连接" : "正在连接" }} · {{ s.data.member.displayName }}</small
         >
       </nav>
+      <KnowledgePanel v-if="tab === 'knowledge'" :key="s.spaceId" />
       <template v-if="tab === 'team'">
         <div class="vn-grid">
           <section class="vn-panel">

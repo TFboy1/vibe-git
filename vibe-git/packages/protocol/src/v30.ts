@@ -66,6 +66,8 @@ export const FactAnchor = T.Union([
   object({ kind: T.Literal("doc"), docId: str, revision: positive, sectionId: str })
 ]);
 export type FactAnchor = Static<typeof FactAnchor>;
+export const FactAnchorValidationResult = object({ valid: T.Boolean(), anchor: FactAnchor, reason: optional(str) });
+export type FactAnchorValidationResult = Static<typeof FactAnchorValidationResult>;
 export const BoundaryNode = object({
   id: str,
   parentId: nullable,
@@ -116,6 +118,7 @@ export const NegotiationMessage = object({
   subject: str,
   body: str,
   anchors: T.Array(FactAnchor),
+  invalidEvidence: optional(FactAnchorValidationResult),
   concessionRecord: optional(
     object({
       originalGrillNodeId: str,
@@ -343,6 +346,70 @@ export const ZeroTranslationSpecView = object({
   signoffs: T.Array(SignoffRecord)
 });
 export type ZeroTranslationSpecView = Static<typeof ZeroTranslationSpecView>;
+export const RepositoryMirror = object({
+  spaceId: str,
+  repoId: str,
+  remote: str,
+  branch: str,
+  moduleIds: ids,
+  commitSha: nullable,
+  syncedAt: nullable,
+  syncIntervalSec: count,
+  credentialKind: choice("none", "access_token", "deploy_key"),
+  webhookEnabled: T.Boolean()
+});
+export type RepositoryMirror = Static<typeof RepositoryMirror>;
+export const IndexedDocument = object({
+  spaceId: str,
+  docId: str,
+  title: str,
+  revision: positive,
+  updatedAt: str,
+  source: optional(object({ repoId: str, path: str, blobSha: str, commitSha: str })),
+  archived: optional(T.Boolean())
+});
+export type IndexedDocument = Static<typeof IndexedDocument>;
+export const DocumentSection = object({
+  docId: str,
+  revision: positive,
+  sectionId: str,
+  parentSectionId: nullable,
+  title: str,
+  depth: count,
+  paragraphs: T.Array(str),
+  citation: T.String({ pattern: "^.+@[1-9][0-9]*#sec[0-9]+(?:\\.[0-9]+)*$" }),
+  anchor: FactAnchor.anyOf[3]
+});
+export type DocumentSection = Static<typeof DocumentSection>;
+const location = { repoId: str, commitSha: str, path: str };
+export const RepoTreeEntry = object({ ...location, kind: choice("directory", "file", "symlink", "submodule") });
+export type RepoTreeEntry = Static<typeof RepoTreeEntry>;
+const range = {
+  ...location,
+  startLine: positive,
+  endLine: positive,
+  citation: T.String({ pattern: "^.+@[a-fA-F0-9]{7,64}:.+:L[1-9][0-9]*-L[1-9][0-9]*$" }),
+  anchor: FactAnchor.anyOf[2]
+};
+export const InterfaceDeclarationEntry = object({ ...range, name: str, declaration: str });
+export type InterfaceDeclarationEntry = Static<typeof InterfaceDeclarationEntry>;
+export const SymbolSearchHit = object({ ...range, snippet: T.String() });
+export type SymbolSearchHit = Static<typeof SymbolSearchHit>;
+export const SemanticSearchHit = object({
+  citation: str,
+  anchor: T.Union([FactAnchor.anyOf[2], FactAnchor.anyOf[3]]),
+  snippet: str,
+  score: T.Number()
+});
+export type SemanticSearchHit = Static<typeof SemanticSearchHit>;
+export const GitExportConfig = object({ spaceId: str, remote: str, branch: str, autoExport: T.Boolean() });
+export type GitExportConfig = Static<typeof GitExportConfig>;
+export const GitExportResult = object({ branch: str, commitSha: str, changed: T.Boolean(), files: ids });
+export type GitExportResult = Static<typeof GitExportResult>;
+export const ReadOnlyTool = choice("query_central_index", "get_clause", "get_adr", "get_grill_node");
+export type ReadOnlyTool = Static<typeof ReadOnlyTool>;
+export const ReadOnlyToolCall = object({ tool: ReadOnlyTool, arguments: T.Record(T.String(), T.Unknown()) });
+export type ReadOnlyToolCall = Static<typeof ReadOnlyToolCall>;
 export const ComputeTurnRequest = object({
   turnId: str,
   runId: str,
@@ -352,7 +419,8 @@ export const ComputeTurnRequest = object({
   systemPrompt: str,
   inputPayload: T.Unknown(),
   outputSchema: T.Record(T.String(), T.Unknown()),
-  readOnlyTools: T.Array(choice("query_central_index", "get_clause", "get_adr", "get_grill_node")),
+  readOnlyTools: T.Array(ReadOnlyTool, { uniqueItems: true }),
+  maxToolSteps: optional(T.Integer({ minimum: 0, maximum: 6 })),
   maxTokens: positive,
   timeoutMs: positive
 });
@@ -365,6 +433,7 @@ export const ComputeTurnResult = object({
   error: optional(str)
 });
 export type ComputeTurnResult = Static<typeof ComputeTurnResult>;
+/** A turn can perform bounded, run-scoped read-only queries before returning its final structured output. */
 export interface MemberComputeAdapter {
   readonly kind: ComputeBackendSpec["kind"];
   checkAvailability(memberId: string): Promise<{ online: boolean; detail: string }>;

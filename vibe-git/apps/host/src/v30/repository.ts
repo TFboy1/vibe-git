@@ -16,6 +16,9 @@ export function check<S extends TSchema>(schema: S, value: unknown): Static<S> {
 }
 const entities = {
   spaces: V.Space,
+  repo_mirrors: V.RepositoryMirror,
+  documents: V.IndexedDocument,
+  git_exports: V.GitExportConfig,
   members: V.Member,
   runs: V.Run,
   grills: V.GrillTree,
@@ -40,12 +43,25 @@ export interface SpaceEvent {
 
 export class Repository {
   readonly bus = new EventEmitter();
-  constructor(readonly db: DatabaseSync) {
+  constructor(
+    readonly db: DatabaseSync,
+    readonly dataDir = ""
+  ) {
     this.bus.setMaxListeners(0);
     for (const table of Object.keys(entities))
       db.exec(`CREATE TABLE IF NOT EXISTS v30_${table} (
       scope TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL CHECK(json_valid(data)), PRIMARY KEY(scope,id))`);
-    db.exec(`CREATE TABLE IF NOT EXISTS v30_access (digest TEXT PRIMARY KEY, spaceId TEXT NOT NULL, memberId TEXT);
+    db.exec(`CREATE VIEW IF NOT EXISTS v30_canonical_clauses AS SELECT * FROM v30_clauses;
+      CREATE VIEW IF NOT EXISTS v30_grill_trees AS SELECT * FROM v30_grills;
+      CREATE TABLE IF NOT EXISTS v30_document_sections(spaceId TEXT,docId TEXT,revision INTEGER,sectionId TEXT,data TEXT NOT NULL,
+        PRIMARY KEY(spaceId,docId,revision,sectionId));
+      CREATE TABLE IF NOT EXISTS v30_index_files(spaceId TEXT,repoId TEXT,path TEXT,parent TEXT,kind TEXT,oid TEXT,
+        lineCount INTEGER, declarations TEXT NOT NULL, body TEXT, PRIMARY KEY(spaceId,repoId,path));
+      CREATE INDEX IF NOT EXISTS v30_index_children ON v30_index_files(spaceId,repoId,parent,path);
+      CREATE TABLE IF NOT EXISTS v30_index_chunks(spaceId TEXT,kind TEXT,sourceId TEXT,citation TEXT,anchor TEXT,body TEXT,terms TEXT,
+        embedding TEXT, externalEmbedding TEXT, part INTEGER, PRIMARY KEY(spaceId,kind,sourceId,citation,part));
+      CREATE TABLE IF NOT EXISTS v30_index_models(spaceId TEXT PRIMARY KEY, chunkCount INTEGER, df TEXT);
+      CREATE TABLE IF NOT EXISTS v30_access (digest TEXT PRIMARY KEY, spaceId TEXT NOT NULL, memberId TEXT);
       CREATE TABLE IF NOT EXISTS v30_vault(memberId TEXT PRIMARY KEY, wrapped TEXT NOT NULL, ciphertext TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS v30_events(cursor INTEGER PRIMARY KEY AUTOINCREMENT, spaceId TEXT NOT NULL,runId TEXT,kind TEXT NOT NULL,entityId TEXT NOT NULL,createdAt TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS v30_events_space ON v30_events(spaceId,cursor);

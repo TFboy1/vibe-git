@@ -1,7 +1,7 @@
 import { Type as T, type Static } from "@sinclair/typebox";
 import { v30 as V } from "@vibe-git/protocol";
-import { badRequest, forbidden, invalidState } from "../domain/errors.js";
-import { BudgetStop, type ApiKeyAdapter } from "./compute.js";
+import { badRequest, DomainError, forbidden, invalidState } from "../domain/errors.js";
+import { BudgetStop, readOnlyTools, type ApiKeyAdapter } from "./compute.js";
 import { escalate } from "./decisions.js";
 import { now, uid, type Repository } from "./repository.js";
 import { checkEvidence, grillAnchor, keyOf, origins, statements, type Origin } from "./spec.js";
@@ -29,7 +29,8 @@ function message(
   run: V.Run,
   data: Omit<V.NegotiationMessage, "id" | "runId" | "round" | "createdAt">
 ) {
-  const msg = { ...data, id: uid(), round: run.currentRound, runId: run.id, createdAt: now() };
+  checkEvidence(repo, run, data.anchors);
+  const msg = { ...data, id: uid(), round: Math.max(1, run.currentRound), runId: run.id, createdAt: now() };
   repo.put("messages", run.id, msg.id, msg);
   repo.event(run.spaceId, run.id, msg.kind, msg.id);
   return msg;
@@ -100,8 +101,14 @@ export class Negotiator {
         const current = this.repo.get("runs", run.spaceId, run.id);
         if (current.status !== "NEGOTIATING") return;
         const reason = this.budget(current);
-        if (reason) this.finish(current, reason);
-        else this.scheduleDeadline(current);
+        if (!reason) return this.scheduleDeadline(current);
+        try {
+          this.finish(current, reason);
+        } catch (error) {
+          // A mirror can disappear while the run is awaiting a human. Keep the run resumable.
+          if (!(error instanceof DomainError) || !V.conforms(V.FactAnchorValidationResult, error.details)) throw error;
+          this.rejectTurn(current, error);
+        }
       },
       Math.max(1, Math.min(remaining, 2147483647))
     ).unref();
@@ -187,18 +194,7 @@ export class Negotiator {
         } catch (e) {
           if (e instanceof BudgetStop) stop = e.reason;
           else {
-            const why = e instanceof Error ? e.message : "模型回合无法完成";
-            this.repo.atomic(() => {
-              const node = challenged ?? origins(this.repo, run)[0]!;
-              message(this.repo, run, {
-                kind: "CHALLENGE",
-                subject: "主持回合未采纳",
-                body: why,
-                fromActor: { type: "coordinator" },
-                toActors: [{ type: "human", memberId: run.sponsorMemberId }],
-                anchors: [grillAnchor(node)]
-              });
-            });
+            this.rejectTurn(run, e, challenged);
           }
         }
         stop ??= this.budget(run);
@@ -213,6 +209,21 @@ export class Negotiator {
     } finally {
       this.busy.delete(run.id);
     }
+  }
+  private rejectTurn(run: V.Run, error: unknown, origin = origins(this.repo, run)[0]) {
+    this.repo.atomic(() =>
+      message(this.repo, run, {
+        kind: "CHALLENGE",
+        subject: "主持回合未采纳",
+        body: error instanceof Error ? error.message : "模型回合无法完成",
+        ...(error instanceof DomainError && V.conforms(V.FactAnchorValidationResult, error.details)
+          ? { invalidEvidence: error.details }
+          : {}),
+        fromActor: { type: "coordinator" },
+        toActors: [{ type: "human", memberId: run.sponsorMemberId }],
+        anchors: origin ? [grillAnchor(origin)] : []
+      })
+    );
   }
   private persist(run: V.Run, kind: string) {
     this.repo.atomic(() => {
@@ -283,7 +294,7 @@ export class Negotiator {
       systemPrompt,
       inputPayload,
       outputSchema: schema,
-      readOnlyTools: [],
+      readOnlyTools,
       maxTokens: 3000,
       timeoutMs: Math.min(run.negotiationConfig.timeBudgetMs, 60000)
     });

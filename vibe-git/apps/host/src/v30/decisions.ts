@@ -2,7 +2,7 @@ import { Type as T } from "@sinclair/typebox";
 import { v30 as V } from "@vibe-git/protocol";
 import { badRequest, forbidden, invalidState } from "../domain/errors.js";
 import { now, uid, type Repository } from "./repository.js";
-import { grillAnchor, publishSpec, statements } from "./spec.js";
+import { checkEvidence, grillAnchor, keyOf, publishSpec, statements } from "./spec.js";
 import { type ApiKeyAdapter } from "./compute.js";
 
 export const requiredVoters = (c: V.DecisionCard) => [...new Set([...c.approverMemberIds, ...c.cosignerMemberIds])];
@@ -127,13 +127,22 @@ export function escalate(repo: Repository, run: V.Run, reason?: V.CircuitBreaker
       title: id,
       summary: [...texts, ...pending.map((m) => m.body), ...(reason ? [reason] : [])].join("\n"),
       impactScope: { memberIds: impacted, moduleIds: [moduleId], contractIds: contracts.map((c) => c.id) },
-      evidenceAnchors: group.flatMap((o) => [grillAnchor(o), ...o.node.supportingAnchors]),
+      evidenceAnchors: [
+        ...new Map(
+          [
+            ...group.flatMap((o) => [grillAnchor(o), ...o.node.supportingAnchors]),
+            ...messages.filter((m) => m.subject === id).flatMap((m) => m.anchors),
+            ...contracts.flatMap((c) => c.evidenceAnchors)
+          ].map((a) => [keyOf(a), a])
+        ).values()
+      ],
       ...decisionRoute(category, run, members, moduleId, impacted, contracts),
       options,
       recommendedOptionId: options[0]!.id,
       asyncBounceCount: 0,
       status: "OPEN"
     };
+    checkEvidence(repo, run, card.evidenceAnchors);
     repo.put("cards", run.id, card.id, card);
     repo.event(run.spaceId, run.id, "card.opened", card.id);
   }
@@ -145,6 +154,7 @@ export function escalate(repo: Repository, run: V.Run, reason?: V.CircuitBreaker
 }
 function save(repo: Repository, run: V.Run, card: V.DecisionCard, kind: string) {
   if (repo.get("runs", run.spaceId, run.id).status !== "AWAITING_DECISIONS") throw invalidState("Run 已关闭决策");
+  checkEvidence(repo, run, card.evidenceAnchors);
   repo.put("cards", run.id, card.id, card);
   repo.event(run.spaceId, run.id, kind, card.id);
   if (card.status === "RESOLVED" && repo.list("cards", run.id).every((c) => c.status === "RESOLVED"))

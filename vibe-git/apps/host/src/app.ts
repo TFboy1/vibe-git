@@ -27,6 +27,7 @@ export interface BuildAppOptions {
   cloudflareManager?: CloudflareManager;
   backupDatabase?: boolean;
   v30Transport?: typeof fetch;
+  v30Embedding?: import("./v30/index-engine.js").EmbeddingAdapter;
 }
 
 async function backupBeforeSchemaUpgrade(dbPath: string, dataDir: string): Promise<void> {
@@ -92,7 +93,7 @@ export async function buildApp(options: BuildAppOptions = {}) {
     return reply.status(500).send({ error: "Host 内部错误", code: "INTERNAL_ERROR" });
   });
 
-  await app.register(async scope => registerV30(scope, new V30Repository(db), dataDir, options.v30Transport), { prefix: "/api/v30" });
+  await app.register(async scope => registerV30(scope, new V30Repository(db, dataDir), dataDir, options.v30Transport, options.v30Embedding), { prefix: "/api/v30" });
   await app.register(async scope => registerV20Routes(scope, service, cloudflareManager));
   if (options.staticDir) await registerStatic(app, options.staticDir);
   return app;

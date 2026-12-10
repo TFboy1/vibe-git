@@ -10,9 +10,9 @@ const caption = computed(() => {
     case "clause":
       return a.clauseId + " · r" + a.revision;
     case "code":
-      return a.repoId + "@" + a.commitSha + ":" + a.path + ":L" + a.startLine + "–L" + a.endLine;
+      return a.repoId + "@" + a.commitSha + ":" + a.path + ":L" + a.startLine + "-L" + a.endLine;
     case "doc":
-      return a.docId + " · r" + a.revision + " / " + a.sectionId;
+      return a.docId + "@" + a.revision + "#" + a.sectionId;
   }
 });
 const id = computed(() => "vn-fact-" + encodeURIComponent(JSON.stringify(p.anchor, Object.keys(p.anchor).sort())));

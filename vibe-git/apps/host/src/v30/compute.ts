@@ -1,5 +1,6 @@
 import { v30 as V } from "@vibe-git/protocol";
-import { Ajv } from "ajv";
+import { Type as T } from "@sinclair/typebox";
+import { CentralIndex, semanticQuery, textQuery, treeQuery } from "./index-engine.js";
 import { badRequest, forbidden, unavailable } from "../domain/errors.js";
 import { check, now, type Repository } from "./repository.js";
 import type { Vault } from "./vault.js";
@@ -10,7 +11,11 @@ export class BudgetStop extends Error {
     super(reason);
   }
 }
-const validator = new Ajv({ strict: false });
+export const readOnlyTools: V.ReadOnlyTool[] = ["query_central_index", "get_clause", "get_adr", "get_grill_node"];
+const toolHelp =
+  "可以先返回只读工具调用 {tool,arguments}，再根据返回的事实给出最终结果。" +
+  "query_central_index 参数 {mode:tree|symbol|semantic,query?,repoId?,moduleId?,path?,docId?,limit?}。" +
+  "get_clause 参数 {clauseId}，get_adr 参数 {adrId}，get_grill_node 参数 {grillTreeId,nodeId}。";
 const esc = (s: string) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 const origins = {
   openai: "https://api.openai.com/v1",
@@ -45,7 +50,8 @@ export class ApiKeyAdapter implements V.MemberComputeAdapter {
   constructor(
     readonly repo: Repository,
     private readonly vault: Vault,
-    private readonly transport: Transport = fetch
+    private readonly transport: Transport = fetch,
+    readonly index = new CentralIndex(repo)
   ) {}
   async checkAvailability(memberId: string) {
     const online = !!this.repo.db.prepare("SELECT 1 FROM v30_vault WHERE memberId=?").get(memberId);
@@ -75,6 +81,76 @@ export class ApiKeyAdapter implements V.MemberComputeAdapter {
       (req.actorRole === "coordinator" && run.sponsorMemberId !== memberId)
     )
       throw forbidden("个人回合必须使用本人算力，主持回合必须使用发起人算力");
+    const history: { call: V.ReadOnlyToolCall; result: unknown }[] = [];
+    const deadline = Date.now() + req.timeoutMs,
+      maxSteps = req.maxToolSteps ?? 4;
+    let remaining = req.maxTokens,
+      totalIn = 0,
+      totalOut = 0;
+    for (;;) {
+      const allow = history.length < maxSteps && req.readOnlyTools.length > 0;
+      const timeoutMs = deadline - Date.now();
+      if (timeoutMs <= 0 || remaining <= 0) return { status: "timeout", error: "工具回合预算已用完" };
+      const step = await this.complete(
+        memberId,
+        run,
+        {
+          ...req,
+          maxTokens: remaining,
+          timeoutMs,
+          turnId: history.length ? req.turnId + "/" + history.length : req.turnId,
+          systemPrompt: allow
+            ? req.systemPrompt + "\n" + toolHelp + " 可用工具：" + req.readOnlyTools.join(", ")
+            : req.systemPrompt,
+          outputSchema: allow ? { anyOf: [req.outputSchema, V.ReadOnlyToolCall] } : req.outputSchema,
+          inputPayload: history.length ? { task: req.inputPayload, toolResults: history } : req.inputPayload
+        },
+        req.turnId
+      );
+      if (step.status !== "completed") return step;
+      const usage = step.tokenUsage!;
+      totalIn += usage.input;
+      totalOut += usage.output;
+      remaining -= usage.output;
+      if (!V.conforms(V.ReadOnlyToolCall, step.structuredOutput)) {
+        return { ...step, tokenUsage: { ...usage, input: totalIn, output: totalOut } };
+      }
+      const call = step.structuredOutput;
+      if (!allow || !req.readOnlyTools.includes(call.tool)) throw forbidden("该回合未挂载此查询工具");
+      history.push({ call, result: this.query(run, call) });
+    }
+  }
+  private query(run: V.Run, call: V.ReadOnlyToolCall) {
+    const a = call.arguments;
+    switch (call.tool) {
+      case "query_central_index": {
+        const { mode, ...args } = a;
+        if (mode === "tree") return this.index.tree(run.spaceId, check(treeQuery, args));
+        if (mode === "symbol") return this.index.symbol(run.spaceId, check(textQuery, args));
+        if (mode === "semantic") return this.index.semantic(run.spaceId, check(semanticQuery, args));
+        throw badRequest("未知索引查询类型");
+      }
+      case "get_clause":
+        return this.repo.get("clauses", run.spaceId, check(V.object({ clauseId: V.str }), a).clauseId);
+      case "get_adr":
+        return this.repo.get("ledger", run.spaceId, check(V.object({ adrId: V.str }), a).adrId);
+      case "get_grill_node": {
+        const args = check(V.object({ grillTreeId: V.str, nodeId: V.str }), a);
+        return (
+          this.repo
+            .list("grills", run.id)
+            .find((t) => t.id === args.grillTreeId)
+            ?.nodes.find((n) => n.id === args.nodeId) ?? null
+        );
+      }
+    }
+  }
+  private async complete(
+    memberId: string,
+    run: V.Run,
+    req: V.ComputeTurnRequest,
+    rootId: string
+  ): Promise<V.ComputeTurnResult> {
     const spec = this.repo.get("members", run.spaceId, memberId).computeBackend.primary;
     if (spec.kind !== "api_key" || !spec.credentialVaultRef) throw unavailable("成员尚未绑定 BYOK");
     const base = endpoint(spec),
@@ -102,7 +178,7 @@ export class ApiKeyAdapter implements V.MemberComputeAdapter {
       .prepare("INSERT INTO v30_usage VALUES(?,?,?,?,?,?,?,?,?,?)")
       .run(req.turnId, run.id, memberId, req.actorRole, provider, model, estimate, limit, "pending", now());
     const controller = new AbortController();
-    this.pending.set(req.turnId, controller);
+    this.pending.set(rootId, controller);
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(timeout)]);
     let path = "/chat/completions",
       headers: Record<string, string> = { authorization: "Bearer " + key },
@@ -160,14 +236,14 @@ export class ApiKeyAdapter implements V.MemberComputeAdapter {
       if (Number.isSafeInteger(i) && i >= 0) input = i;
       if (Number.isSafeInteger(o) && o >= 0) output = o;
       const value = JSON.parse(raw);
-      if (!validator.compile(req.outputSchema)(value)) throw new Error();
+      if (!V.conforms(T.Unsafe(req.outputSchema), value)) throw new Error();
       status = "completed";
       return { status: "completed", structuredOutput: value, tokenUsage: { input, output, provider, model } };
     } catch {
       if (signal.aborted) status = "timeout";
       return { status: status === "timeout" ? "timeout" : "failed", error: "个人算力调用失败或返回内容不符合协议" };
     } finally {
-      this.pending.delete(req.turnId);
+      this.pending.delete(rootId);
       this.repo.db
         .prepare("UPDATE v30_usage SET input=?,output=?,status=? WHERE turnId=?")
         .run(input, output, status, req.turnId);

@@ -5,13 +5,28 @@ import { v30 as V } from "@vibe-git/protocol";
 import { badRequest, forbidden, invalidState } from "../domain/errors.js";
 import { ApiKeyAdapter, endpoint, type Transport } from "./compute.js";
 import { Vault } from "./vault.js";
+import { createMirror, updateMirror, Mirrors } from "./mirror.js";
+import {
+  CentralIndex,
+  treeQuery,
+  textQuery,
+  semanticQuery,
+  uploadDocument,
+  type EmbeddingAdapter
+} from "./index-engine.js";
+import { sections, validateFactAnchor } from "./docs-index.js";
+import { validBranch, validRemote } from "./git.js";
+import { GitExporter } from "./git-export.js";
 import { decide, proposeD } from "./decisions.js";
 import { context, freezeTree, interview } from "./grill.js";
 import { humanReply, Negotiator } from "./negotiation.js";
 import { check, now, Repository, uid } from "./repository.js";
 import { freeze, sign, specView } from "./spec.js";
 
-type Path = { Params: { spaceId: string; runId: string; cardId: string }; Querystring: { cursor?: string } };
+type Path = {
+  Params: { spaceId: string; runId: string; cardId: string; repoId: string; docId: string };
+  Querystring: { cursor?: string; revision?: string };
+};
 const spacePath = "/spaces/:spaceId",
   runPath = spacePath + "/runs/:runId",
   cardPath = runPath + "/cards/:cardId";
@@ -29,12 +44,22 @@ function cursor(request: FastifyRequest<Path>) {
   if (!Number.isSafeInteger(n) || n < 0) throw badRequest("事件游标无效");
   return n;
 }
-export async function routes(app: FastifyInstance, repo: Repository, dir: string, transport?: Transport) {
+export async function routes(
+  app: FastifyInstance,
+  repo: Repository,
+  dir: string,
+  transport?: Transport,
+  embedding?: EmbeddingAdapter
+) {
   const vault = new Vault(repo, dir),
-    adapter = new ApiKeyAdapter(repo, vault, transport),
+    mirrors = new Mirrors(repo, vault, embedding),
+    index = new CentralIndex(repo, embedding),
+    exporter = new GitExporter(repo),
+    adapter = new ApiKeyAdapter(repo, vault, transport, index),
     engine = new Negotiator(repo, adapter);
   app.addHook("onClose", async () => {
     engine.close();
+    await mirrors.close();
   });
   // A terminated host cannot finish an in-flight provider call. Keep the draft editable on restart.
   repo.db.exec(`UPDATE v30_cards SET data=json_set(data,'$.customOptionD.checkStatus','failed')
@@ -47,6 +72,65 @@ export async function routes(app: FastifyInstance, repo: Repository, dir: string
     const s = q.params.spaceId;
     return repo.get("members", s, repo.authenticate(s, cookies(q)[sessionName(s)] ?? ""));
   };
+  const mirrorPath = spacePath + "/mirrors/:repoId";
+  app.get<Path>(spacePath + "/mirrors", async (q) => repo.list("repo_mirrors", me(q).spaceId));
+  app.post<Path>(spacePath + "/mirrors", async (q) => {
+    const space = me(q).spaceId,
+      b = check(createMirror, q.body);
+    mirrors.configure(space, b.repoId, b, b.remote);
+    return mirrors.sync(space, b.repoId);
+  });
+  app.get<Path>(mirrorPath, async (q) => repo.get("repo_mirrors", me(q).spaceId, q.params.repoId));
+  app.patch<Path>(mirrorPath, async (q) => {
+    const space = me(q).spaceId;
+    repo.get("repo_mirrors", space, q.params.repoId);
+    return mirrors.configure(space, q.params.repoId, check(updateMirror, q.body));
+  });
+  app.delete<Path>(mirrorPath, async (q) => {
+    mirrors.remove(me(q).spaceId, q.params.repoId);
+    return { ok: true };
+  });
+  app.post<Path>(mirrorPath + "/sync", async (q) => mirrors.sync(me(q).spaceId, q.params.repoId));
+  await app.register(async (hooks) => {
+    // Verify the signature over the exact HTTP payload, independently of space-member cookies.
+    hooks.removeContentTypeParser("application/json");
+    hooks.addContentTypeParser("application/json", { parseAs: "buffer" }, (_q, raw, done) => done(null, raw));
+    hooks.post<Path>(mirrorPath + "/webhook", async (q) => {
+      if (!Buffer.isBuffer(q.body)) throw badRequest("Webhook 需要 JSON 请求体");
+      return mirrors.webhook(q.params.spaceId, q.params.repoId, q.body, q.headers);
+    });
+  });
+  app.post<Path>(spacePath + "/index/tree", async (q) => index.tree(me(q).spaceId, check(treeQuery, q.body)));
+  app.post<Path>(spacePath + "/index/symbol", async (q) => index.symbol(me(q).spaceId, check(textQuery, q.body)));
+  app.post<Path>(spacePath + "/index/semantic", async (q) =>
+    index.semantic(me(q).spaceId, check(semanticQuery, q.body))
+  );
+  app.get<Path>(spacePath + "/docs", async (q) => repo.list("documents", me(q).spaceId));
+  app.post<Path>(spacePath + "/docs", async (q) => {
+    const s = me(q).spaceId,
+      b = check(V.object({ docId: V.str, title: V.str, markdown: V.str }), q.body);
+    return uploadDocument(repo, s, b.docId, b.title, b.markdown, embedding);
+  });
+  app.get<Path>(spacePath + "/docs/:docId/sections", async (q) => {
+    const revision = q.query.revision === undefined ? undefined : Number(q.query.revision);
+    if (revision !== undefined && (!Number.isSafeInteger(revision) || revision < 1)) throw badRequest("文档修订号无效");
+    return sections(repo, me(q).spaceId, q.params.docId, revision);
+  });
+  app.post<Path>(spacePath + "/anchors/validate", async (q) =>
+    validateFactAnchor(repo, me(q).spaceId, check(V.FactAnchor, q.body))
+  );
+  app.get<Path>(spacePath + "/git-export", async (q) => ({ config: exporter.config(me(q).spaceId) ?? null }));
+  app.put<Path>(spacePath + "/git-export", async (q) => {
+    const space = me(q).spaceId;
+    const b = check(V.object({ remote: V.str, branch: T.Optional(V.str), autoExport: T.Boolean() }), q.body);
+    return repo.put("git_exports", space, space, {
+      spaceId: space,
+      remote: validRemote(b.remote, dir),
+      branch: validBranch(b.branch ?? "docs/vibe-git-spec"),
+      autoExport: b.autoExport
+    });
+  });
+  app.post<Path>(spacePath + "/git-export", async (q) => exporter.run(me(q).spaceId));
   const session = (q: FastifyRequest<Path>) => {
     const member = me(q),
       run = repo.get("runs", member.spaceId, q.params.runId);
@@ -297,7 +381,15 @@ export async function routes(app: FastifyInstance, repo: Repository, dir: string
   });
   app.post<Path>(runPath + "/freeze", async (q) => {
     const { member, run } = session(q);
-    return repo.atomic(() => freeze(repo, run, member));
+    const result = repo.atomic(() => freeze(repo, run, member));
+    if (result.status === "FROZEN_EXECUTING" && exporter.config(run.spaceId)?.autoExport) {
+      try {
+        return { ...result, gitExport: await exporter.run(run.spaceId) };
+      } catch {
+        return { ...result, gitExportError: "Run 已冻结，Git 导出失败，请在知识与导出面板重试" };
+      }
+    }
+    return result;
   });
   app.post<Path>(runPath + "/close", async (q) => {
     const { member, run } = session(q),
