@@ -5,8 +5,27 @@ services:
       - "${VIBE_GIT_BIND_ADDRESS:-127.0.0.1}:8787:8787"
     environment:
       - VIBE_GIT_MASTER_KEY
+      - VIBE_GIT_DB_DRIVER
+      - VIBE_GIT_PG_URL
+      - VIBE_GIT_PUBLIC_ORIGIN
     volumes:
       - workspace:/var/lib/vibe-git
     restart: unless-stopped
+  postgres:
+    image: postgres:17
+    profiles: ["postgres"]
+    environment:
+      POSTGRES_DB: vibe_git
+      POSTGRES_USER: vibe_git
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -U vibe_git -d vibe_git"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
 volumes:
+  postgres-data:
   workspace:

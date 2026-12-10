@@ -1,7 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
 import { EventEmitter } from "node:events";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import type { DatabaseSync } from "node:sqlite";
+import type { StoreConnection } from "./storage-driver.js";
+import { storageSchema } from "./storage-schema.js";
 import { v30 as V } from "@vibe-git/protocol";
 import type { Static, TSchema } from "@sinclair/typebox";
 import { afterCommit, transaction } from "../db/database.js";
@@ -17,6 +18,10 @@ export function check<S extends TSchema>(schema: S, value: unknown): Static<S> {
 }
 const entities = {
   spaces: V.Space,
+  im_configs: V.ImWebhookConfig,
+  im_deliveries: V.ImDeliveryRecord,
+  rbac: V.SpaceRbacPolicy,
+  archives: V.LegacyV20Archive,
   repo_mirrors: V.RepositoryMirror,
   documents: V.IndexedDocument,
   git_exports: V.GitExportConfig,
@@ -47,40 +52,15 @@ export interface SpaceEvent {
 }
 
 export class Repository {
+  onWorkflowEvent: ((space:string,run:string|null,kind:string,id:string)=>void) | undefined;
   readonly bus = new EventEmitter();
   constructor(
-    readonly db: DatabaseSync,
-    readonly dataDir = ""
+    readonly db: StoreConnection,
+    readonly dataDir = "",
+    readonly driverKind: V.StorageDriverKind = "sqlite"
   ) {
     this.bus.setMaxListeners(0);
-    for (const table of Object.keys(entities))
-      db.exec(`CREATE TABLE IF NOT EXISTS v30_${table} (
-      scope TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL CHECK(json_valid(data)), PRIMARY KEY(scope,id))`);
-    db.exec(`CREATE VIEW IF NOT EXISTS v30_canonical_clauses AS SELECT * FROM v30_clauses;
-      CREATE VIEW IF NOT EXISTS v30_grill_trees AS SELECT * FROM v30_grills;
-      CREATE TABLE IF NOT EXISTS v30_document_sections(spaceId TEXT,docId TEXT,revision INTEGER,sectionId TEXT,data TEXT NOT NULL,
-        PRIMARY KEY(spaceId,docId,revision,sectionId));
-      CREATE TABLE IF NOT EXISTS v30_index_files(spaceId TEXT,repoId TEXT,path TEXT,parent TEXT,kind TEXT,oid TEXT,
-        lineCount INTEGER, declarations TEXT NOT NULL, body TEXT, PRIMARY KEY(spaceId,repoId,path));
-      CREATE INDEX IF NOT EXISTS v30_index_children ON v30_index_files(spaceId,repoId,parent,path);
-      CREATE TABLE IF NOT EXISTS v30_index_chunks(spaceId TEXT,kind TEXT,sourceId TEXT,citation TEXT,anchor TEXT,body TEXT,terms TEXT,
-        embedding TEXT, externalEmbedding TEXT, part INTEGER, PRIMARY KEY(spaceId,kind,sourceId,citation,part));
-      CREATE TABLE IF NOT EXISTS v30_index_models(spaceId TEXT PRIMARY KEY, chunkCount INTEGER, df TEXT);
-      CREATE TABLE IF NOT EXISTS v30_access (digest TEXT PRIMARY KEY, spaceId TEXT NOT NULL, memberId TEXT);
-      CREATE TABLE IF NOT EXISTS v30_vault(memberId TEXT PRIMARY KEY, wrapped TEXT NOT NULL, ciphertext TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS v30_events(cursor INTEGER PRIMARY KEY AUTOINCREMENT, spaceId TEXT NOT NULL,runId TEXT,kind TEXT NOT NULL,entityId TEXT NOT NULL,createdAt TEXT NOT NULL);
-      CREATE INDEX IF NOT EXISTS v30_events_space ON v30_events(spaceId,cursor);
-      CREATE TABLE IF NOT EXISTS v30_usage(turnId TEXT PRIMARY KEY,runId TEXT NOT NULL,memberId TEXT NOT NULL,role TEXT NOT NULL,
-        provider TEXT NOT NULL,model TEXT NOT NULL,input INTEGER NOT NULL,output INTEGER NOT NULL,status TEXT NOT NULL,createdAt TEXT NOT NULL);
-      CREATE INDEX IF NOT EXISTS v30_usage_run ON v30_usage(runId,role);
-      CREATE TABLE IF NOT EXISTS v30_snapshots(runId TEXT PRIMARY KEY,data TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS v30_submissions(runId TEXT,memberId TEXT,submissionId TEXT,digest TEXT, PRIMARY KEY(runId,memberId));
-      CREATE TABLE IF NOT EXISTS v30_round_steps(runId TEXT, round INTEGER, step INTEGER, PRIMARY KEY(runId,round,step));
-      CREATE TABLE IF NOT EXISTS v30_interviews(runId TEXT,memberId TEXT,data TEXT NOT NULL,PRIMARY KEY(runId,memberId));
-      CREATE TRIGGER IF NOT EXISTS v30_ledger_no_update BEFORE UPDATE ON v30_ledger BEGIN SELECT RAISE(ABORT,'immutable ADR'); END;
-      CREATE TRIGGER IF NOT EXISTS v30_ledger_no_replace BEFORE INSERT ON v30_ledger WHEN EXISTS
-        (SELECT 1 FROM v30_ledger WHERE scope=NEW.scope AND id=NEW.id) BEGIN SELECT RAISE(ABORT,'immutable ADR'); END;
-      CREATE TRIGGER IF NOT EXISTS v30_ledger_no_delete BEFORE DELETE ON v30_ledger BEGIN SELECT RAISE(ABORT,'immutable ADR'); END;`);
+    db.exec(storageSchema(driverKind === "postgres"));
   }
   atomic<T>(work: () => T) {
     return transaction(this.db, work);
@@ -150,6 +130,7 @@ export class Repository {
     this.db
       .prepare("INSERT INTO v30_events(spaceId,runId,kind,entityId,createdAt) VALUES(?,?,?,?,?)")
       .run(spaceId, runId, kind, entityId, now());
+    this.onWorkflowEvent?.(spaceId,runId,kind,entityId);
     afterCommit(this.db, () => this.bus.emit(spaceId));
   }
   events(spaceId: string, cursor: number): SpaceEvent[] {

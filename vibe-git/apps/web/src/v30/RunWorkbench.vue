@@ -175,7 +175,7 @@ function anchors(n: V.BoundaryNode, e: Event) {
           >新增实证 {{ r.addedFacts }} · 关闭问题 {{ r.closedQuestions }} · 消解冲突 {{ r.reducedConflicts }}</small
         >
       </article>
-      <article v-for="msg in d.messages" :key="msg.id">
+      <article v-for="msg in d.messages" :key="msg.id" :id="'vn-ask-'+msg.id">
         <small
           >第 {{ msg.round }} 轮 · {{ msg.kind }} ·
           {{ msg.fromActor.memberId ? s.name(msg.fromActor.memberId) : "主持人" }}</small
@@ -215,7 +215,7 @@ function anchors(n: V.BoundaryNode, e: Event) {
       </article>
       <div v-for="a in facts"><EvidenceLink :anchor="a" source /></div>
     </details>
-    <DecisionPanel v-for="card in d.cards" :key="card.id" :card="card" /><SpecPanel v-if="d.spec" :spec="d.spec" />
+    <DecisionPanel v-for="card in d.cards" :key="card.id" :card="card" :id="'vn-decision-'+card.id" /><SpecPanel v-if="d.spec" :spec="d.spec" :id="'vn-signoff-'+d.spec.specHash" />
     <ExecutionPanel />
     <button
       v-if="run.status === 'FROZEN_EXECUTING' && !d.tasks.length && run.sponsorMemberId === m.id"

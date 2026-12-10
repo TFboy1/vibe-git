@@ -1,6 +1,7 @@
 import { Type as T, type Static } from "@sinclair/typebox";
 import { v30 as V } from "@vibe-git/protocol";
 import { badRequest, DomainError, forbidden, invalidState } from "../domain/errors.js";
+import { auditBudget } from "./governance.js";
 import { BudgetStop, readOnlyTools, type ApiKeyAdapter } from "./compute.js";
 import { Dispatcher, WaitingForRunner } from "./dispatcher.js";
 import { checkBoundaries } from "./guardrails.js";
@@ -332,6 +333,15 @@ export class Negotiator {
     this.timers.delete(run.id);
     if (run.roundBaseline) this.closeRound(run, reason);
     this.repo.atomic(() => {
+      run.budget.usedTokens = this.adapter.used(run.id);
+      if (run.budget.usedTokens >= 0.8 * run.negotiationConfig.tokenBudget) auditBudget(this.repo, run, 80);
+      if (reason === "TOKEN_BUDGET") auditBudget(this.repo, run, 100);
+      this.repo.db
+        .prepare(
+          `UPDATE v30_usage SET status='stopped_estimated' WHERE runId=? AND status='pending'
+        AND provider IN ('codex_local','orca_orchestration')`
+        )
+        .run(run.id);
       run.budget.stopReason = reason;
       escalate(this.repo, run, reason);
       this.repo.event(run.spaceId, run.id, "negotiation." + reason, run.id);
@@ -340,6 +350,7 @@ export class Negotiator {
   }
   private budget(run: V.Run): "TIME_BUDGET" | "TOKEN_BUDGET" | undefined {
     run.budget.usedTokens = this.adapter.used(run.id);
+    if (run.budget.usedTokens >= 0.8 * run.negotiationConfig.tokenBudget) auditBudget(this.repo, run, 80);
     const elapsed = Date.now() - Date.parse(run.budget.startedAt!);
     if (
       !run.budget.warned &&

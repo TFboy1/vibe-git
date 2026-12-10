@@ -24,6 +24,9 @@ export type Path = {
     cardId: string;
     repoId: string;
     docId: string;
+    deliveryId: string;
+    memberId: string;
+    archiveId: string;
     taskId: string;
     jobId: string;
   };
@@ -81,7 +84,12 @@ export function executionRoutes(
   );
   app.post<Path>(base + "/jobs/claim", async (q) => {
     const { member, run } = session(q);
-    return repo.atomic(() => d.claim(member, run, check(V.RunnerJobClaim, q.body)));
+    const job = repo.atomic(() => d.claim(member, run, check(V.RunnerJobClaim, q.body)));
+    if (!job.claimId) {
+      engine.resume(run);
+      throw invalidState("协商预算不足以领取本回合");
+    }
+    return job;
   });
   app.post<Path>(base + "/jobs/complete", async (q) => {
     const { member, run } = session(q);

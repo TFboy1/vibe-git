@@ -35,14 +35,14 @@ function migrateCoordination(db: DatabaseSync): void {
   });
 }
 
-const commitCallbacks = new WeakMap<DatabaseSync, Array<() => void>>();
-export function afterCommit(db: DatabaseSync, callback: () => void): void {
+const commitCallbacks = new WeakMap<object, Array<() => void>>();
+export function afterCommit(db: Pick<DatabaseSync,"exec">, callback: () => void): void {
   const callbacks = commitCallbacks.get(db);
   if (callbacks) callbacks.push(callback); else callback();
 }
 
 let nextSavepoint = 0;
-export function transaction<T>(db: DatabaseSync, work: () => T): T {
+export function transaction<T>(db: Pick<DatabaseSync,"exec">, work: () => T): T {
   const parent = commitCallbacks.get(db), callbacks: Array<() => void> = [];
   const savepoint = "vibe_" + nextSavepoint++;
   db.exec(parent ? "SAVEPOINT " + savepoint : "BEGIN IMMEDIATE");

@@ -51,7 +51,7 @@ function signal(t: V.WorkstreamTask, kind: V.TaskSignal["kind"]) {
 <template>
   <section v-if="d.jobs.length" class="vn-panel">
     <h3>算力调度</h3>
-    <article v-for="j in d.jobs" :key="j.id">
+    <article v-for="j in d.jobs" :key="j.id" :id="'vn-runner-'+j.id">
       <strong>{{ s.name(j.billingMemberId) }}</strong> · <code>{{ j.status }}</code>
       <button
         v-if="self === j.billingMemberId && ['QUEUED_OFFLINE', 'WAITING_WAKEUP'].includes(j.status)"

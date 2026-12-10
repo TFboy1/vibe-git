@@ -2,16 +2,18 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import type { v30 as V } from "@vibe-git/protocol";
 import { modes, roles, statuses, useVNext } from "./store";
+import GovernancePanel from "./GovernancePanel.vue";
 import RunWorkbench from "./RunWorkbench.vue";
 import KnowledgePanel from "./KnowledgePanel.vue";
 import "./vnext.css";
 const s = useVNext(),
-  tab = ref<"runs" | "team" | "ledger" | "knowledge">("runs"),
+  tab = ref<"runs" | "team" | "ledger" | "knowledge" | "governance">("runs"),
   setup = ref(false),
   createRun = ref(false);
 const invite = new URLSearchParams(location.hash.slice(1)),
   joinSpace = ref(invite.get("space") ?? ""),
   joinToken = ref(invite.get("invite") ?? "");
+const linkCredential=ref("");
 const spaceName = ref(""),
   inviteLink = ref(""),
   displayName = ref(""),
@@ -138,7 +140,11 @@ async function start() {
       </div>
     </header>
     <p v-if="s.error" role="alert" class="vn-error">{{ s.error }} <button @click="s.error = ''">关闭</button></p>
-    <form v-if="setup || !s.data" class="vn-panel" @submit.prevent="s.act(enroll)">
+    <form v-if="s.pendingLink" class="vn-panel" @submit.prevent="s.act(async()=>{await s.unlockLink(linkCredential);linkCredential=''})">
+      <h2>登录以处理私聊待办</h2><label>本人空间 API 凭证<input type="password" required autocomplete="off" v-model="linkCredential" /></label>
+      <button :disabled="s.busy">打开待办</button>
+    </form>
+    <form v-else-if="setup || !s.data" class="vn-panel" @submit.prevent="s.act(enroll)">
       <h2>{{ joinToken ? "加入空间" : "创建空间" }}</h2>
       <label>空间名称<input v-model="spaceName" :required="!joinToken" /></label>
       <details :open="!!joinToken">
@@ -163,11 +169,12 @@ async function start() {
     </form>
     <template v-if="s.data && !setup">
       <nav class="vn-tabs">
-        <button v-for="item in ['runs', 'team', 'knowledge', 'ledger'] as const" :aria-pressed="tab === item" @click="tab = item">
-          {{ { runs: "Run 看板", team: "成员与算力", knowledge: "知识与导出", ledger: "现行规范与 ADR" }[item] }}</button><small
+        <button v-for="item in ['runs', 'team', 'knowledge', 'ledger', 'governance'] as const" :aria-pressed="tab === item" @click="tab = item">
+          {{ { runs: "Run 看板", team: "成员与算力", knowledge: "知识与导出", ledger: "现行规范与 ADR", governance:"团队治理" }[item] }}</button><small
           >{{ s.live ? "实时连接" : "正在连接" }} · {{ s.data.member.displayName }}</small
         >
       </nav>
+      <GovernancePanel v-if="tab === 'governance'" :key="s.spaceId" />
       <KnowledgePanel v-if="tab === 'knowledge'" :key="s.spaceId" />
       <template v-if="tab === 'team'">
         <div class="vn-grid">
@@ -308,6 +315,10 @@ async function start() {
           </button>
         </div>
         <p v-if="!s.data.runs.length" class="vn-muted">创建第一个 Run，邀请成员澄清本轮边界。</p>
+        <section v-if="s.linkedDelivery?.runId===s.runId && s.linkedDelivery" :id="'vn-delivery-'+s.linkedDelivery.id" class="vn-panel">
+          <h2>本次私聊待办</h2>
+          <button v-for="item in s.linkedDelivery.items" @click="s.focusTarget(({HUMAN_ASK_REQUIRED:'ask',DECISION_CARD_ASSIGNED:'decision',SIGNOFF_READY:'signoff',LOCAL_RUNNER_OFFLINE:'runner'})[item.kind],item.targetId)">{{item.summary}}</button>
+        </section>
         <RunWorkbench v-if="s.detail" :key="s.runId"
       /></template>
       <template v-if="tab === 'ledger'"

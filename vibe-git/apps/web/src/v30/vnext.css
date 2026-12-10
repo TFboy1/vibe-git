@@ -149,6 +149,7 @@
   background: #fff2ef;
   padding: 12px;
 }
+.vnext [id^="vn-"][tabindex="-1"]:focus {outline: 3px solid #33739b;outline-offset: 3px}
 .vnext button:focus-visible,
 .vnext a:focus-visible {
   outline: 3px solid #33739b;

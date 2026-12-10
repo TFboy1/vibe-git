@@ -145,6 +145,7 @@ export function sign(repo: Repository, run: V.Run, member: V.Member, digest: str
   if (!V.effectiveSigners(run).includes(member.id)) throw forbidden("本轮无需此成员签收");
   if (run.status !== "AWAITING_SIGNOFF" || snapshot(repo, run).specHash !== digest)
     throw invalidState("请重新打开当前签收稿");
+  if (repo.find("signoffs",run.id,member.id)?.specHash===digest) return;
   repo.put("signoffs", run.id, member.id, { memberId: member.id, runId: run.id, specHash: digest, signedAt: now() });
   repo.event(run.spaceId, run.id, "member.signed", member.id);
 }

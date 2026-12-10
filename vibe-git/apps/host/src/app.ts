@@ -11,6 +11,7 @@ import { V20Repository } from "./v20/repository.js";
 import { ensureV20Runtime } from "./v20/runtime-secrets.js";
 import { registerV20Routes } from "./v20/routes.js";
 import { V20Service } from "./v20/service.js";
+import { openStorage } from "./v30/storage-driver.js";
 import { routes as registerV30 } from "./v30/routes.js";
 import { Repository as V30Repository } from "./v30/repository.js";
 
@@ -26,6 +27,7 @@ export interface BuildAppOptions {
   logger?: boolean | { level: "warn"; stream?: NodeJS.WritableStream };
   cloudflareManager?: CloudflareManager;
   backupDatabase?: boolean;
+  v30Im?: import("./v30/im-gateway.js").ImOptions;
   v30Transport?: typeof fetch;
   v30Embedding?: import("./v30/index-engine.js").EmbeddingAdapter;
 }
@@ -93,7 +95,12 @@ export async function buildApp(options: BuildAppOptions = {}) {
     return reply.status(500).send({ error: "Host 内部错误", code: "INTERNAL_ERROR" });
   });
 
-  await app.register(async scope => registerV30(scope, new V30Repository(db, dataDir), dataDir, options.v30Transport, options.v30Embedding), { prefix: "/api/v30" });
+  const storage=openStorage(db);
+  app.addHook("onClose",async()=>storage.close());
+  try {
+    await app.register(async scope => registerV30(scope, new V30Repository(storage.db,dataDir,storage.kind),
+      dataDir, options.v30Transport, options.v30Embedding, options.v30Im, db), { prefix: "/api/v30" });
+  } catch(error) {await app.close();throw error}
   await app.register(async scope => registerV20Routes(scope, service, cloudflareManager));
   if (options.staticDir) await registerStatic(app, options.staticDir);
   return app;

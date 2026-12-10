@@ -43,6 +43,7 @@ function usage(): string {
   vibe-git project list | switch <项目目录>
   vibe-git mcp                  启动本地 stdio MCP 服务
   vibe-git v30 runner           连接本人本机算力
+  vibe-git v30 migrate-v20      归档旧房间（--list 查看归档）
   vibe-git v30 inbox            读取本人待办
   vibe-git doctor [项目目录]  查看当前使用条件，不创建房间、不启动任务
 
@@ -226,6 +227,12 @@ async function main(): Promise<void> {
   const [group, action, third, fourth] = args;
   if(group==="mcp"){await (await import("./v30-mcp.js")).serveMcp();return}
   if(group==="v30" && action==="runner"){await (await import("./v30-runner.js")).runRunner();return}
+  if (group === "v30" && action === "migrate-v20") {
+    const { V30Client } = await import("./v30-client.js"),
+      client = new V30Client();
+    out(process.argv.includes("--list") ? await client.call("/migrations/v20-archive") : await client.migrateV20());
+    return;
+  }
   if(group==="v30" && action==="inbox"){const {V30Client}=await import("./v30-client.js");out(await new V30Client().call("/inbox"));return}
   if (group === "daemon") { await runDaemon(); return; }
   if (!group || group === "help" || group === "--help" || group === "-h") { out(usage()); return; }

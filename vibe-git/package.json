@@ -69,5 +69,8 @@
   },
   "bundleDependencies": [
     "@vibe-git/protocol"
-  ]
+  ],
+  "optionalDependencies": {
+    "pg": "^8.23.1"
+  }
 }

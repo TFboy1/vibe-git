@@ -1,4 +1,4 @@
-import { computed, ref } from "vue";
+import { computed, nextTick, ref } from "vue";
 import { defineStore } from "pinia";
 import type { v30 as V } from "@vibe-git/protocol";
 
@@ -16,11 +16,12 @@ export const statuses: Record<V.Run["status"], string> = {
   ABORTED: "已中止"
 };
 type Verb = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
-async function api<T>(path: string, method: Verb = "GET", body?: unknown): Promise<T> {
+async function api<T>(path: string, method: Verb = "GET", body?: unknown, bearer?: string): Promise<T> {
   const res = await fetch("/api/v30" + path, {
     method,
     credentials: "same-origin",
-    ...(body === undefined ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
+    headers:{...(bearer?{authorization:"Bearer "+bearer}:{}),...(body===undefined?{}:{"content-type":"application/json"})},
+    ...(body === undefined ? {} : {body: JSON.stringify(body)})
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error ?? "请求失败");
@@ -65,6 +66,7 @@ export const useVNext = defineStore("v30", () => {
     error = ref(""),
     busy = ref(false),
     live = ref(false);
+  const pendingLink=ref<V.DeepLinkTarget>(), linkedDelivery=ref<V.ImDeliveryRecord>();
   const base = computed(() => "/spaces/" + encodeURIComponent(spaceId.value)),
     runBase = computed(() => base.value + "/runs/" + encodeURIComponent(runId.value));
   let socket: WebSocket | undefined,
@@ -136,6 +138,7 @@ export const useVNext = defineStore("v30", () => {
     position = 0;
     spaceId.value = id;
     runId.value = "";
+    linkedDelivery.value=undefined;
     detail.value = undefined;
     data.value = undefined;
     if (id) {
@@ -164,12 +167,52 @@ export const useVNext = defineStore("v30", () => {
       busy.value = false;
     }
   }
+  function focusTarget(kind: string, id: string) {
+    const el = document.getElementById("vn-" + kind + "-" + id);
+    if (!el) {
+      error.value = "此待办已更新，请查看当前 Run。";
+      return;
+    }
+    el.scrollIntoView({ block: "center" });
+    el.setAttribute("tabindex", "-1");
+    el.focus({ preventScroll: true });
+  }
+  async function openTarget(target: V.DeepLinkTarget) {
+    await enter(target.spaceId);
+    await selectRun(target.runId);
+    if (target.targetKind === "delivery")
+      linkedDelivery.value = await api<V.ImDeliveryRecord>(
+        base.value + "/im/deliveries/" + encodeURIComponent(target.targetId)
+      );
+    await nextTick();
+    focusTarget(target.targetKind, target.targetId);
+  }
+  async function unlockLink(credential: string) {
+    const target = pendingLink.value;
+    if (!target) return;
+    await api("/spaces/" + encodeURIComponent(target.spaceId) + "/session", "POST", {}, credential);
+    spaces.value = await api<V.Space[]>("/spaces");
+    pendingLink.value = undefined;
+    await openTarget(target);
+  }
   async function init() {
+    const url = new URL(location.href),
+      ticket = url.searchParams.get("ticket");
+    if (ticket) {
+      url.searchParams.delete("ticket");
+      history.replaceState(null, "", url.pathname + url.search + url.hash);
+      const target = await api<V.DeepLinkTarget>("/tickets/redeem", "POST", { ticket });
+      spaces.value = await api<V.Space[]>("/spaces");
+      if (spaces.value.some((s) => s.id === target.spaceId)) await openTarget(target);
+      else pendingLink.value = target;
+      return;
+    }
     spaces.value = await api<V.Space[]>("/spaces");
     if (spaces.value.length) await enter(spaces.value[0]!.id);
   }
   const name = (id: string) => data.value?.members.find((m) => m.id === id)?.displayName ?? id;
   return {
+    pendingLink,linkedDelivery,unlockLink,focusTarget,
     spaces,
     spaceId,
     runId,

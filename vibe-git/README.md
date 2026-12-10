@@ -10,6 +10,16 @@ Docker 默认仅在本机监听，并使用 `workspace` 卷持久化 SQLite 和�
 
 Vibe-Git 是一个 **CLI 主导、网页观察** 的多人 Codex 协作控制面。队长只启动一个 Host 和 Cloudflare Quick Tunnel；每位成员从自己的 Git 工作区连接，不需要填写项目名称、成员名字或固定 A/B/C 身份。
 
+### vNext 团队治理
+
+在「团队治理」中，空间创建者可启用 RBAC、分配角色并为每位成员绑定一个 IM 平台与单用户收件 ID。配置界面预填平台的应用私聊 API。飞书使用 open_id，企微需要 AgentID，钉钉需要 RobotCode，Slack 使用用户或私聊 ID。应用访问令牌到期后可在此更新。将 `VIBE_GIT_PUBLIC_ORIGIN` 设置为团队可访问的 HTTPS 地址，卡片按钮会打开这个地址下的工作台。3 分钟内同一成员同一 Run 的待办合并投递，单用票据有效期为 15 分钟。新浏览器可使用本人空间 API 凭证打开待办。
+
+预算面板展示所有回合的用量，其中主持与成员代理回合计入协商硬上限。达到 80% 会记录告警，达到上限或剩余额度无法容纳下一回合时会转入人工决策。供应商或本机 Runner 未返回用量时，审计将预留量标记为估算。
+
+单机继续使用 SQLite WAL。使用 PostgreSQL 时，设置 `POSTGRES_PASSWORD`，运行 `docker compose --profile postgres up -d postgres`。数据库就绪后，设置 `VIBE_GIT_DB_DRIVER=postgres` 和 `VIBE_GIT_PG_URL=postgresql://vibe_git:<编码后的密码>@postgres:5432/vibe_git`，再启动 control-plane。此选择适用于全部 v30 数据表。旧房间和密钥文件仍在原数据卷中，切换驱动会连接选定的数据集。
+
+导入同一 Host 上的 v0.20 房间时，空间管理员在治理面板填写源房间队长凭证。CLI 用户设置 `VIBE_GIT_HOST`、`VIBE_GIT_SPACE`、`VIBE_GIT_TOKEN`、`VIBE_GIT_V20_CAPTAIN_TOKEN` 后运行 `vibe-git v30 migrate-v20`。`--list` 列出目标空间已有快照，同一源房间的相同内容复用已有归档。
+
 ### vNext 知识与导出
 
 在「知识与导出」添加仓库，选择对齐使用的分支。首次添加会同步，后续可手动同步、设置间隔，或将页面显示的 Webhook 地址和签名密钥配置为 GitHub、GitLab 或 Gitea 的 JSON 推送事件。Host 需要 Git；安装 ripgrep 可加速精确检索，缺少时会自动使用 Node.js。文本索引处理 1 MiB 以内的 UTF-8 文件。Markdown 会按章节保留修订，页面也支持单独上传 PRD。

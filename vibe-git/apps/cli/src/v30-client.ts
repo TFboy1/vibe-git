@@ -41,6 +41,10 @@ export class V30Client {
     if (!response.ok) throw new V30HttpError(response.status, result.error ?? "Host 请求失败 " + response.status);
     return result as T;
   }
+  migrateV20(captainToken = process.env.VIBE_GIT_V20_CAPTAIN_TOKEN) {
+    if(!captainToken)throw Error("请设置源房间队长凭证 VIBE_GIT_V20_CAPTAIN_TOKEN");
+    return this.call<V.LegacyV20MigrationResult>("/migrations/v20-archive",{captainToken});
+  }
   member() {
     return this.call<{ member: V.Member }>().then((s) => s.member);
   }

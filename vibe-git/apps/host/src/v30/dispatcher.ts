@@ -7,6 +7,7 @@ import { now, uid, type Repository } from "./repository.js";
 export class WaitingForRunner extends Error {}
 const queued = (s: V.DispatchJobStatus) => s === "QUEUED_OFFLINE" || s === "WAITING_WAKEUP";
 const liveMs = 45_000;
+const localInputBound = (request: V.ComputeTurnRequest) => Buffer.byteLength(JSON.stringify(request)) + 128;
 function deadlines(run: V.Run, t = Date.now()) {
   const soft = run.negotiationConfig.softOfflineTimeoutSec;
   const hard = run.negotiationConfig.hardOfflineTimeoutSec ?? Math.max(soft * 4, soft + 1);
@@ -45,14 +46,16 @@ export class Dispatcher {
   private save(run: V.Run, job: V.NegotiationDispatchJob, status: V.DispatchJobStatus) {
     job.status = status;
     job.updatedAt = now();
-    this.repo.put("dispatch_jobs", run.id, job.id, job);
-    this.repo.event(
-      run.spaceId,
-      run.id,
-      status === "WAITING_WAKEUP" ? "LOCAL_RUNNER_OFFLINE" : "dispatch." + status,
-      job.id
-    );
-    return job;
+    return this.repo.atomic(() => {
+      this.repo.put("dispatch_jobs", run.id, job.id, job);
+      this.repo.event(
+        run.spaceId,
+        run.id,
+        status === "WAITING_WAKEUP" ? "LOCAL_RUNNER_OFFLINE" : "dispatch." + status,
+        job.id
+      );
+      return job;
+    });
   }
   private online(m: V.Member, t: number) {
     return this.repo
@@ -103,6 +106,8 @@ export class Dispatcher {
       throw forbidden("算力归属冲突");
     const existing = this.repo.find("dispatch_jobs", run.id, req.turnId);
     if (existing) {
+      if (!existing.claimId && existing.result?.status === "failed" && existing.result.error === "TOKEN_BUDGET")
+        throw new BudgetStop("TOKEN_BUDGET");
       if (existing.result) return existing.result;
       if (existing.status !== "DISPATCHING") throw new WaitingForRunner();
     }
@@ -203,6 +208,9 @@ export class Dispatcher {
         j.claimId &&
         (t - Date.parse(j.updatedAt) > j.request.timeoutMs || !online.some((r) => r.id === j.runnerId))
       ) {
+        this.repo.db
+          .prepare("UPDATE v30_usage SET status='interrupted_estimated' WHERE turnId=? AND status='pending'")
+          .run(j.claimId);
         delete j.claimId;
         delete j.runnerId;
         this.save(run, j, "QUEUED_OFFLINE");
@@ -270,8 +278,30 @@ export class Dispatcher {
   claim(m: V.Member, run: V.Run, claim: V.RunnerJobClaim) {
     const j = this.owned(m, run, claim);
     if (j.status !== "RUNNING_LOCAL_RUNNER" || j.claimId) throw invalidState("作业不可领取");
+    const input = localInputBound(j.request);
+    const output = Math.min(j.request.maxTokens, run.negotiationConfig.tokenBudget - this.proxy.used(run.id) - input);
+    if (output < 1) {
+      this.finish(run, j, { status: "failed", error: "TOKEN_BUDGET" });
+      return j;
+    }
     j.runnerId = claim.runnerId;
     j.claimId = uid();
+    j.request.maxTokens = output;
+    // A retry has its own claim and may have incurred a second charge.
+    this.repo.db
+      .prepare("INSERT INTO v30_usage VALUES(?,?,?,?,?,?,?,?,?,?)")
+      .run(
+        j.claimId,
+        run.id,
+        m.id,
+        j.request.actorRole,
+        m.computeBackend.primary.kind,
+        "local",
+        input,
+        output,
+        "pending",
+        now()
+      );
     return this.save(run, j, "RUNNING_LOCAL_RUNNER");
   }
   complete(m: V.Member, run: V.Run, input: V.RunnerJobResult) {
@@ -284,20 +314,35 @@ export class Dispatcher {
       throw badRequest("结构化输出不符合本回合协议");
     if (result.status === "ask_human" && !result.humanAsk) throw badRequest("缺少提问");
     const usage = result.tokenUsage;
-    this.repo.db
-      .prepare("INSERT INTO v30_usage VALUES(?,?,?,?,?,?,?,?,?,?)")
-      .run(
-        j.request.turnId,
-        run.id,
-        m.id,
-        j.request.actorRole,
-        usage?.provider ?? m.computeBackend.primary.kind,
-        usage?.model ?? "local",
-        usage?.input ?? 0,
-        usage?.output ?? 0,
-        result.status,
-        now()
-      );
+    const status = usage ? result.status : result.status + "_estimated";
+    const reserved = this.repo.db.prepare("SELECT input,output FROM v30_usage WHERE turnId=?").get(input.claimId);
+    const inputTokens = usage?.input ?? Number(reserved?.input ?? localInputBound(j.request));
+    const outputTokens = usage?.output ?? Number(reserved?.output ?? j.request.maxTokens);
+    const provider = usage?.provider ?? m.computeBackend.primary.kind,
+      model = usage?.model ?? "local";
+    if (reserved) {
+      this.repo.db
+        .prepare(
+          "UPDATE v30_usage SET provider=?,model=?,input=?,output=?,status=? WHERE turnId=? AND status='pending'"
+        )
+        .run(provider, model, inputTokens, outputTokens, status, input.claimId);
+    } else {
+      // Claims issued before Phase 4 have no reservation.
+      this.repo.db
+        .prepare("INSERT INTO v30_usage VALUES(?,?,?,?,?,?,?,?,?,?)")
+        .run(
+          input.claimId,
+          run.id,
+          m.id,
+          j.request.actorRole,
+          provider,
+          model,
+          inputTokens,
+          outputTokens,
+          status,
+          now()
+        );
+    }
     this.finish(run, j, result);
     return j;
   }

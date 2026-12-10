@@ -1,3 +1,7 @@
+import { ImGateway, type ImOptions } from "./im-gateway.js";
+import { governanceRoutes } from "./governance-routes.js";
+import { authorize, updatePolicy } from "./rbac.js";
+import type { DatabaseSync } from "node:sqlite";
 import websocket from "@fastify/websocket";
 import { Type as T } from "@sinclair/typebox";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
@@ -28,6 +32,7 @@ import { freeze, sign, specView } from "./spec.js";
 const spacePath = "/spaces/:spaceId",
   runPath = spacePath + "/runs/:runId",
   cardPath = runPath + "/cards/:cardId";
+const defaultSoftTimeoutSec = 15 * 60;
 const profile = V.MemberProfile;
 const sessionName = (id: string) => "vg30_" + id;
 const cookies = (request: FastifyRequest) =>
@@ -47,17 +52,22 @@ export async function routes(
   repo: Repository,
   dir: string,
   transport?: Transport,
-  embedding?: EmbeddingAdapter
+  embedding?: EmbeddingAdapter,
+  imOptions?: ImOptions,
+  legacyDb?: DatabaseSync
 ) {
   const vault = new Vault(repo, dir),
+    gateway = new ImGateway(repo,vault,imOptions),
     mirrors = new Mirrors(repo, vault, embedding),
     index = new CentralIndex(repo, embedding),
     exporter = new GitExporter(repo),
     adapter = new ApiKeyAdapter(repo, vault, transport, index),
     engine = new Negotiator(repo, adapter);
+  app.decorate("imGateway",gateway);
   app.addHook("onClose", async () => {
     await engine.close();
     await mirrors.close();
+    await gateway.close();
   });
   // A terminated host cannot finish an in-flight provider call. Keep the draft editable on restart.
   repo.db.exec(`UPDATE v30_cards SET data=json_set(data,'$.customOptionD.checkStatus','failed')
@@ -65,11 +75,20 @@ export async function routes(
   await app.register(websocket, { options: { maxPayload: 1024 } });
   app.addHook("onRequest", async (req) => {
     sameOrigin(req);
+    const space = (req.params as { spaceId?: string }).spaceId;
+    if (req.headers.authorization && space) repo.authenticate(space, token(req, space));
   });
+  const token = (q: FastifyRequest, s: string) =>
+    q.headers.authorization
+      ? (/^Bearer ([A-Za-z0-9_-]+)$/.exec(q.headers.authorization)?.[1] ?? "!invalid")
+      : (cookies(q)[sessionName(s)] ?? "");
   const me = (q: FastifyRequest<Path>) => {
     const s = q.params.spaceId;
-    return repo.get("members", s, repo.authenticate(s, cookies(q)[sessionName(s)] ?? ""));
+    const member = repo.get("members", s, repo.authenticate(s, token(q, s)));
+    authorize(repo, member, q.method, q.routeOptions.url ?? "", q.body);
+    return member;
   };
+  governanceRoutes(app, repo, legacyDb, gateway, me, token);
   const mirrorPath = spacePath + "/mirrors/:repoId";
   app.get<Path>(spacePath + "/mirrors", async (q) => repo.list("repo_mirrors", me(q).spaceId));
   app.post<Path>(spacePath + "/mirrors", async (q) => {
@@ -162,10 +181,10 @@ export async function routes(
   };
   app.get("/spaces", async (q) =>
     repo.list("spaces", "").filter((s) => {
-      const token = cookies(q)[sessionName(s.id)];
-      if (!token) return false;
+      const credential = token(q,s.id);
+      if (!credential) return false;
       try {
-        repo.authenticate(s.id, token);
+        repo.authenticate(s.id, credential);
         return true;
       } catch {
         return false;
@@ -173,11 +192,13 @@ export async function routes(
     })
   );
   app.post("/spaces", async (q, reply) => {
-    const data = check(V.object({ name: V.str, profile }), q.body);
+    const data = check(V.object({ name: V.str, profile, rbacEnabled:T.Optional(T.Boolean()) }), q.body);
     return repo.atomic(() => {
       const id = uid(),
         space = repo.put("spaces", "", id, { id, name: data.name, createdAt: now() });
-      return { ...join(q, reply, space, data.profile), invite: repo.issue(space.id, null) };
+      const joined=join(q,reply,space,data.profile);
+      updatePolicy(repo,joined.member,{rbacEnabled:data.rbacEnabled ?? false});
+      return { ...joined, invite: repo.issue(space.id, null) };
     });
   });
   app.post<Path>(spacePath + "/join", async (q, reply) => {
@@ -287,7 +308,7 @@ export async function routes(
       );
     if (
       b.negotiationConfig.hardOfflineTimeoutSec !== undefined &&
-      b.negotiationConfig.hardOfflineTimeoutSec <= (b.negotiationConfig.softOfflineTimeoutSec ?? 30)
+      b.negotiationConfig.hardOfflineTimeoutSec <= (b.negotiationConfig.softOfflineTimeoutSec ?? defaultSoftTimeoutSec)
     )
       throw badRequest("硬超时必须晚于软超时");
     for (const id of b.participantMemberIds) repo.get("members", s, id);
@@ -300,7 +321,7 @@ export async function routes(
       participantMemberIds: [...new Set([member.id, ...b.participantMemberIds])],
       dependsOnRunIds: b.dependsOnRunIds ?? [],
       status: "GRILLING",
-      negotiationConfig: { maxRounds: 3, timeBudgetMs: 300000, softOfflineTimeoutSec: 30, ...b.negotiationConfig },
+      negotiationConfig: { maxRounds: 3, timeBudgetMs: 300000, softOfflineTimeoutSec: defaultSoftTimeoutSec, ...b.negotiationConfig },
       budget: { usedTokens: 0, warned: false },
       rounds: [],
       currentRound: 0,

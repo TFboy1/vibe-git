@@ -70,7 +70,7 @@ export function validateFactAnchor(
     case "doc": {
       const exists = repo.db
         .prepare(`SELECT 1 FROM v30_document_sections s JOIN v30_documents d ON d.scope=s.spaceId AND d.id=s.docId
-          WHERE s.spaceId=? AND s.docId=? AND s.revision=? AND s.sectionId=? AND s.revision<=json_extract(d.data,'$.revision')`)
+          WHERE s.spaceId=? AND s.docId=? AND s.revision=? AND s.sectionId=? AND s.revision<=CAST(json_extract(d.data,'$.revision') AS INTEGER)`)
         .get(spaceId, anchor.docId, anchor.revision, anchor.sectionId);
       if (!exists) reason = "DOCUMENT_SECTION_NOT_FOUND";
       break;

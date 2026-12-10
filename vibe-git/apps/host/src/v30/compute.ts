@@ -129,6 +129,7 @@ export class ApiKeyAdapter implements V.MemberComputeAdapter {
     const a = call.arguments;
     switch (call.tool) {
       case "query_central_index": {
+        this.repo.event(run.spaceId,run.id,"index.lookup",run.id);
         const { mode, ...args } = a;
         if (mode === "tree") return this.index.tree(run.spaceId, check(treeQuery, args));
         if (mode === "symbol") return this.index.symbol(run.spaceId, check(textQuery, args));
@@ -216,6 +217,7 @@ export class ApiKeyAdapter implements V.MemberComputeAdapter {
         response_format: { type: "json_object" }
       };
     }
+    let reportedUsage = false;
     let status = "failed",
       input = estimate,
       output = limit;
@@ -243,6 +245,7 @@ export class ApiKeyAdapter implements V.MemberComputeAdapter {
           (Number.isInteger(usage?.totalTokenCount) && Number.isInteger(i)
             ? usage.totalTokenCount - i
             : usage?.candidatesTokenCount);
+      reportedUsage = Number.isSafeInteger(i) && i >= 0 && Number.isSafeInteger(o) && o >= 0;
       if (Number.isSafeInteger(i) && i >= 0) input = i;
       if (Number.isSafeInteger(o) && o >= 0) output = o;
       const value = JSON.parse(raw);
@@ -256,7 +259,7 @@ export class ApiKeyAdapter implements V.MemberComputeAdapter {
       this.pending.delete(rootId);
       this.repo.db
         .prepare("UPDATE v30_usage SET input=?,output=?,status=? WHERE turnId=?")
-        .run(input, output, status, req.turnId);
+        .run(input, output, reportedUsage ? status : status + "_estimated", req.turnId);
     }
   }
 }

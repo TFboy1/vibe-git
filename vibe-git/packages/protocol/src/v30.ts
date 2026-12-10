@@ -33,6 +33,142 @@ export const MemberComputeBackendConfig = object({
   fallback: optional(T.Union([ComputeBackendSpec, T.Null()]))
 });
 export type MemberComputeBackendConfig = Static<typeof MemberComputeBackendConfig>;
+export const ImPlatform = choice("feishu", "wecom", "dingtalk", "slack");
+export type ImPlatform = Static<typeof ImPlatform>;
+export const ImHighPriorityEventKind = choice(
+  "HUMAN_ASK_REQUIRED",
+  "DECISION_CARD_ASSIGNED",
+  "SIGNOFF_READY",
+  "LOCAL_RUNNER_OFFLINE"
+);
+export type ImHighPriorityEventKind = Static<typeof ImHighPriorityEventKind>;
+export const ImWebhookConfig = object({
+  spaceId: str,
+  memberId: str,
+  platform: ImPlatform,
+  recipient: str,
+  appId: optional(str),
+  enabled: T.Boolean()
+});
+export type ImWebhookConfig = Static<typeof ImWebhookConfig>;
+export const ImWebhookInput = object({
+  platform: ImPlatform,
+  recipient: str,
+  webhookUrl: str,
+  appId: optional(str),
+  accessToken: optional(str),
+  signingSecret: optional(str),
+  enabled: T.Boolean()
+});
+export type ImWebhookInput = Static<typeof ImWebhookInput>;
+export const DeepLinkTarget = object({
+  spaceId: str,
+  runId: str,
+  targetKind: choice("ask", "decision", "signoff", "runner", "delivery"),
+  targetId: str
+});
+export type DeepLinkTarget = Static<typeof DeepLinkTarget>;
+export const OneTimeDeepLinkTicket = object({
+  ...DeepLinkTarget.properties,
+  memberId: str,
+  digest: T.String({ pattern: "^[0-9a-f]{64}$" }),
+  expiresAt: str,
+  consumedAt: nullable
+});
+export type OneTimeDeepLinkTicket = Static<typeof OneTimeDeepLinkTicket>;
+export const ImDeliveryRecord = object({
+  id: str,
+  spaceId: str,
+  runId: str,
+  memberId: str,
+  platform: ImPlatform,
+  createdAt: str,
+  items: T.Array(object({ kind: ImHighPriorityEventKind, targetId: str, summary: str }), { minItems: 1 }),
+  status: choice("sending", "sent", "failed", "unconfirmed")
+});
+export type ImDeliveryRecord = Static<typeof ImDeliveryRecord>;
+export const SpaceRbacRole = choice("space_admin", "sponsor", "dri", "member", "viewer");
+export type SpaceRbacRole = Static<typeof SpaceRbacRole>;
+export const SpaceRbacPolicy = object({
+  spaceId: str,
+  rbacEnabled: T.Boolean(),
+  roles: T.Record(T.String(), SpaceRbacRole)
+});
+export type SpaceRbacPolicy = Static<typeof SpaceRbacPolicy>;
+export const StorageDriverKind = choice("sqlite", "postgres");
+export type StorageDriverKind = Static<typeof StorageDriverKind>;
+const recordCount = object({ open: count, closed: count });
+export const ClosureMetrics = object({
+  activeRuns: count,
+  completedRuns: count,
+  asks: recordCount,
+  decisions: recordCount,
+  signoffs: recordCount,
+  closureRate: T.Number({ minimum: 0, maximum: 1 }),
+  averageClosureMs: T.Number({ minimum: 0 }),
+  suppressedMessages: count
+});
+export type ClosureMetrics = Static<typeof ClosureMetrics>;
+const totals = { input: count, output: count, total: count };
+export const BudgetAuditEntry = object({
+  runId: str,
+  threshold: T.Union([T.Literal(80), T.Literal(100)]),
+  usedTokens: count,
+  tokenBudget: positive,
+  createdAt: str
+});
+export const TokenAuditReport = object({
+  spaceId: str,
+  members: T.Array(object({ memberId: str, ...totals })),
+  runs: T.Array(
+    object({ runId: str, tokenBudget: positive, budgetedTokens: count, ...totals, closure: ClosureMetrics })
+  ),
+  turns: T.Array(
+    object({
+      runId: str,
+      memberId: str,
+      turnId: str,
+      role: str,
+      provider: str,
+      model: str,
+      status: str,
+      createdAt: str,
+      ...totals
+    })
+  ),
+  providers: T.Array(object({ provider: str, model: str, ...totals })),
+  audit: T.Array(BudgetAuditEntry),
+  closure: ClosureMetrics
+});
+export type TokenAuditReport = Static<typeof TokenAuditReport>;
+const archiveRows = T.Array(T.Record(T.String(), T.Unknown()));
+export const LegacyV20Archive = object({
+  id: str,
+  spaceId: str,
+  sourceRoomId: str,
+  sha256: T.String({ pattern: "^[0-9a-f]{64}$" }),
+  createdAt: str,
+  content: object({
+    requirement: T.String(),
+    revision: count,
+    versions: archiveRows,
+    documents: archiveRows,
+    alignments: archiveRows,
+    draftVersions: archiveRows,
+    workstreams: archiveRows,
+    stages: archiveRows,
+    tasks: archiveRows,
+    contracts: archiveRows,
+    pullRequests: archiveRows,
+    changes: archiveRows,
+    reviews: archiveRows,
+    nodes: archiveRows
+  })
+});
+export type LegacyV20Archive = Static<typeof LegacyV20Archive>;
+export const LegacyV20MigrationResult = object({ created: T.Boolean(), archive: LegacyV20Archive });
+export type LegacyV20MigrationResult = Static<typeof LegacyV20MigrationResult>;
+
 export const Space = object({ id: str, name: str, createdAt: str });
 export type Space = Static<typeof Space>;
 export const MemberProfile = object({
