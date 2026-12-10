@@ -3,7 +3,7 @@ import { v30 as V } from "@vibe-git/protocol";
 import { badRequest, forbidden, invalidState } from "../domain/errors.js";
 import { now, uid, type Repository } from "./repository.js";
 import { checkEvidence, grillAnchor, keyOf, publishSpec, statements } from "./spec.js";
-import { type ApiKeyAdapter } from "./compute.js";
+import { type HostCompute } from "./compute.js";
 
 export const requiredVoters = (c: V.DecisionCard) => [...new Set([...c.approverMemberIds, ...c.cosignerMemberIds])];
 export function decisionRoute(
@@ -171,7 +171,7 @@ function authorize(run: V.Run, card: V.DecisionCard, id: string) {
 }
 export async function proposeD(
   repo: Repository,
-  adapter: ApiKeyAdapter,
+  adapter: HostCompute,
   run: V.Run,
   card: V.DecisionCard,
   id: string,

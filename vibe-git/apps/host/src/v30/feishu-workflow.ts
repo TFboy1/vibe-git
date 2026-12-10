@@ -364,7 +364,7 @@ export class FeishuWorkflow {
     authorize(this.repo, member, "POST", "/grill", {});
     const before = history(this.repo, run, member);
     let draft;
-    if (member.computeBackend.primary.credentialVaultRef)
+    if (V.canRunOnHost(member.computeBackend.primary))
       draft = await interview(this.repo, this.engine.adapter, run, member, "full", text);
     else {
       const nodes = [...(before.at(-1)?.nodes ?? [])];
@@ -441,7 +441,7 @@ export class FeishuWorkflow {
     authorize(this.repo, member, "POST", "/" + (authPath[v.action] ?? "decision"), v);
     let card: object;
     if (v.action === "bind_ai") {
-      if (member.computeBackend.primary.credentialVaultRef || !textOf(fields.key))
+      if (V.canRunOnHost(member.computeBackend.primary) || !textOf(fields.key))
         throw badRequest("成员已连接助手或密钥为空");
       this.repo.atomic(() => {
         this.vault.bind(member.id, textOf(fields.key));

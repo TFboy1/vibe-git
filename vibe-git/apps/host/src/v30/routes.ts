@@ -11,7 +11,8 @@ import { Type as T } from "@sinclair/typebox";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { v30 as V } from "@vibe-git/protocol";
 import { badRequest, forbidden, invalidState } from "../domain/errors.js";
-import { ApiKeyAdapter, endpoint, type Transport } from "./compute.js";
+import { HostCompute, endpoint, type Transport } from "./compute.js";
+import { LocalCodex, localHostAllowed, type CodexHooks } from "./codex-local.js";
 import { Vault } from "./vault.js";
 import { createMirror, updateMirror, Mirrors } from "./mirror.js";
 import {
@@ -60,18 +61,21 @@ export async function routes(
   imOptions?: ImOptions,
   legacyDb?: DatabaseSync,
   wsFactory?: WsFactory,
-  registerApp?: RegisterApp
+  registerApp?: RegisterApp,
+  codexHooks?: CodexHooks
 ) {
   const vault = new Vault(repo, dir),
     gateway = new ImGateway(repo,vault,imOptions),
     mirrors = new Mirrors(repo, vault, embedding),
     index = new CentralIndex(repo, embedding),
     exporter = new GitExporter(repo),
-    adapter = new ApiKeyAdapter(repo, vault, transport, index),
+    codex = new LocalCodex(codexHooks),
+    adapter = new HostCompute(repo, vault, transport, index, codex),
     engine = new Negotiator(repo, adapter);
   const feishu = new FeishuBridge(repo, vault, engine, exporter, wsFactory);
   app.decorate("imGateway",gateway);
   app.addHook("onClose", async () => {
+    await codex.close();
     await feishu.close();
     await engine.close();
     await mirrors.close();
@@ -229,7 +233,7 @@ export async function routes(
   });
   app.put<Path>(spacePath + "/me/credential", async (q) => {
     const m = me(q),
-      b = check(V.object({ provider: V.Provider, model: V.str, baseUrl: T.Optional(V.str), apiKey: V.str }), q.body);
+      b = check(V.object({ provider: V.Provider, model: V.str, baseUrl: T.Optional(V.str), apiKey: V.str, makePrimary: T.Optional(T.Boolean()) }), q.body);
     const spec: V.ComputeBackendSpec = {
       kind: "api_key",
       provider: b.provider,
@@ -241,12 +245,48 @@ export async function routes(
     return repo.atomic(() => {
       vault.bind(m.id, b.apiKey);
       repo.put("byok_configs", m.spaceId, m.id, spec);
-      if (m.computeBackend.primary.kind === "api_key") m.computeBackend = { primary: spec };
+      if (b.makePrimary || m.computeBackend.primary.kind === "api_key") m.computeBackend = { primary: spec };
       else if (m.computeBackend.fallback) m.computeBackend.fallback = spec;
       repo.put("members", m.spaceId, m.id, m);
       repo.event(m.spaceId, null, "credential.bound", m.id);
       return { masked: "••••••••", member: m };
     });
+  });
+  const codexPath = spacePath + "/me/codex";
+  const localMember = (q: FastifyRequest<Path>) => {
+    const member = me(q);
+    if (!localHostAllowed(q)) throw forbidden("本机 Codex 只能从 Host 所在电脑启用");
+    return member;
+  };
+  app.get<Path>(codexPath + "/status", async (q, reply) => {
+    const member = me(q);
+    reply.header("Cache-Control", "no-store");
+    return localHostAllowed(q) ? codex.status(member.id) : { status: "unavailable", localHostAllowed: false };
+  });
+  app.post<Path>(codexPath + "/login", async (q, reply) => {
+    reply.header("Cache-Control", "no-store");
+    return codex.login(localMember(q).id);
+  });
+  app.post<Path>(codexPath + "/cancel", async q => codex.cancel(localMember(q).id));
+  app.post<Path>(codexPath + "/activate", async q => {
+    const { id, spaceId } = localMember(q);
+    const input = check(V.object({ model: T.Optional(T.String({ pattern: "^[a-zA-Z0-9][a-zA-Z0-9._/:-]{0,149}$" })) }), q.body ?? {});
+    const status = await codex.status(id);
+    if (status.status !== "available") throw invalidState("请先完成本机 Codex 登录");
+    const model = input.model ?? status.defaultModel;
+    const member = repo.atomic(() => {
+      const m = repo.get("members", spaceId, id);
+      const byok = m.computeBackend.primary.kind === "api_key" ? m.computeBackend.primary : m.computeBackend.fallback;
+      m.computeBackend = {
+        primary: { kind: "codex_local", localRunnerNodeId: V.hostCodexNodeId, ...(model ? { model } : {}) },
+        ...(byok?.credentialVaultRef === id ? { fallback: byok } : {})
+      };
+      repo.put("members", spaceId, id, m);
+      repo.event(spaceId, null, "member.updated", id);
+      return m;
+    });
+    engine.dispatcher.tick();
+    return member;
   });
   app.get<Path>(spacePath, async (q) => {
     const m = me(q),

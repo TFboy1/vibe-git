@@ -8,6 +8,10 @@
   "types": "./dist/index.d.ts",
   "main": "./dist/index.js",
   "exports": {
+    "./codex-command": {
+      "types": "./dist/codex-command.d.ts",
+      "import": "./dist/codex-command.js"
+    },
     "./v30": {
       "types": "./dist/v30.d.ts",
       "import": "./dist/v30.js"

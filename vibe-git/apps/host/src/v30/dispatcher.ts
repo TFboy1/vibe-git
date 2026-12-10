@@ -1,7 +1,7 @@
 import { Type as T } from "@sinclair/typebox";
 import { v30 as V } from "@vibe-git/protocol";
 import { badRequest, forbidden, invalidState } from "../domain/errors.js";
-import { ApiKeyAdapter, BudgetStop } from "./compute.js";
+import { HostCompute, BudgetStop } from "./compute.js";
 import { now, uid, type Repository } from "./repository.js";
 
 import { checkProxyReply } from "./spec.js";
@@ -24,7 +24,7 @@ export class Dispatcher {
   onReady: (run: V.Run) => void = () => {};
   constructor(
     readonly repo: Repository,
-    readonly proxy: ApiKeyAdapter
+    readonly proxy: HostCompute
   ) {
     // An interrupted provider call may already have been billed. Never issue it twice.
     for (const row of repo.db
@@ -101,13 +101,14 @@ export class Dispatcher {
   async execute(run: V.Run, req: V.ComputeTurnRequest): Promise<V.ComputeTurnResult> {
     const id = req.billingMemberId;
     if (
-      req.targetActorMemberId !== id ||
+      req.runId !== run.id || req.targetActorMemberId !== id ||
       !run.participantMemberIds.includes(id) ||
       (req.actorRole === "coordinator" && run.sponsorMemberId !== id)
     )
       throw forbidden("算力归属冲突");
     const existing = this.repo.find("dispatch_jobs", run.id, req.turnId);
     if (existing) {
+      if (existing.billingMemberId !== id || existing.targetMemberId !== id) throw forbidden("回合归属不符");
       if (!existing.claimId && existing.result?.status === "failed" && existing.result.error === "TOKEN_BUDGET")
         throw new BudgetStop("TOKEN_BUDGET");
       if (existing.result) return existing.result;
@@ -142,7 +143,8 @@ export class Dispatcher {
         throw new WaitingForRunner();
       }
     }
-    if (m.computeBackend.primary.kind === "api_key") return this.server(run, j, m.computeBackend.primary);
+    if (m.computeBackend.primary.kind === "api_key" || V.isHostCodex(m.computeBackend.primary))
+      return this.server(run, j, m.computeBackend.primary);
     if (this.online(m, t).length) this.save(run, j, "RUNNING_LOCAL_RUNNER");
     else {
       this.save(run, j, "QUEUED_OFFLINE");
@@ -239,10 +241,9 @@ export class Dispatcher {
       if (j.request.actorRole === "member_proxy" && !j.request.humanReply && queued(j.status) &&
         t - Date.parse(j.createdAt) < Math.min(30000, run.negotiationConfig.softOfflineTimeoutSec * 1000) &&
         this.repo.find("feishu_configs", run.spaceId, run.spaceId)?.allowExternalAgentReplies) continue;
-      const fallback =
-        m.computeBackend.primary.kind === "api_key" ? m.computeBackend.primary : m.computeBackend.fallback;
-      if (fallback?.kind === "api_key") {
-        this.background(run, j, fallback);
+      const server = V.canRunOnHost(m.computeBackend.primary) ? m.computeBackend.primary : m.computeBackend.fallback;
+      if (server && V.canRunOnHost(server)) {
+        this.background(run, j, server);
         continue;
       }
       if (t >= Date.parse(j.softDeadline) && j.status !== "WAITING_WAKEUP") this.save(run, j, "WAITING_WAKEUP");

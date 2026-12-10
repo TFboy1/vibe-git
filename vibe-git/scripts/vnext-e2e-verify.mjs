@@ -107,8 +107,11 @@ async function walkthrough() {
   const fsBot = await fakeFeishu();
   cleanup.push(fsBot.close);
   secrets.push(fsBot.secret);
+  await mkdir(env.CODEX_HOME, { recursive: true });
+  await writeFile(join(env.CODEX_HOME, "config.toml"), 'model = "host-codex-fixture"\n[profiles.other]\nmodel = "other-model"\n', "utf8");
   const host = start(["--import",new URL("./vnext-e2e-fixtures.mjs", import.meta.url).href,join(project, "apps/host/dist/index.js")], project, {
     E2E_FEISHU_ORIGIN: fsBot.origin,
+    E2E_HOST_CODEX: "1", CODEX_BIN: fileURLToPath(new URL("./vnext-e2e-fixtures.mjs", import.meta.url)),
     E2E_LLM: fx.llm, HOST: "127.0.0.1", PORT: new URL(origin).port, VIBE_GIT_DATA_DIR: join(root, "host"),
     VIBE_GIT_LOCAL_GIT_ROOT: repos.repos, VIBE_GIT_PUBLIC_ORIGIN: origin, VIBE_GIT_IM_LOCAL_ORIGIN: fx.im,
     VIBE_GIT_IM_WINDOW_MS: String(imWindowMs)
@@ -153,10 +156,59 @@ async function walkthrough() {
     const el = scope.locator("summary").filter({hasText:caption}).first();
     if (!(await el.evaluate(el => el.parentElement.open))) await el.click();
   }
+  async function verifyCodex() {
+    const p = await newPage();
+    await p.goto(target);
+    await p.getByRole("button", { name: /不用飞书，直接网页/ }).click();
+    await label(p, "你的名字").fill("本机成员");
+    const enrolled = await mutate(p, btn(p,"创建并进入"), "/spaces");
+    await visible(p.getByRole("heading", { name: "连接你的 AI 助手" }));
+    assert.equal(await p.locator(".vn-layout").count(), 0);
+    await mutate(p, btn(p,"使用 OpenAI OAuth 登录"), "/codex/login");
+    const authorize = p.getByRole("link", { name: "打开 OpenAI 授权页 ↗" });
+    await visible(authorize);
+    assert.equal(await authorize.getAttribute("href"), "https://auth.openai.com/codex/device");
+    await visible(p.getByText("TEST-2048", {exact:true}));
+    await btn(p,"复制").click();
+    assert.equal(await p.evaluate(() => navigator.clipboard.readText()), "TEST-2048");
+    await shot(p,"11-ai-setup-codex-oauth");
+    fx.authorizeCodex();
+    const activate = btn(p,"使用本机 Codex，进入工作区");
+    await visible(activate);
+    assert.equal(await label(p,"模型（可选）").inputValue(), "host-codex-fixture");
+    const member = await mutate(p, activate, "/codex/activate");
+    assert.deepEqual(member.computeBackend, { primary: { kind: "codex_local", model: "host-codex-fixture", localRunnerNodeId: "host-local-codex" } });
+    await visible(label(p,"对话消息"));
+    assert.equal(await p.locator(".ai-setup,.vn-connect,.vn-ai-pill").count(), 0);
+    await label(p,"对话消息").fill("本机订阅协作");
+    const exchange = await mutate(p,btn(p,"发送"),"/grill");
+    assert.equal(exchange.nodes[0].statement, "已有用户保持登录");
+    const tree = await mutate(p,btn(p,"确认我的想法"),"/grill/freeze");
+    const run = await mutate(p,btn(p,"让 AI 自动对齐"),"/negotiate");
+    assert.equal(run.status, "AWAITING_SIGNOFF");
+    const detail = await (await p.request.get(origin + "/api/v30/spaces/" + enrolled.space.id + "/runs/" + run.id)).json();
+    assert.ok(detail.messages.some(m => m.kind === "QUERY_RESPONSE" && m.fromActor.memberId === member.id));
+    assert.equal(tree.ownerMemberId, member.id);
+    assert.deepEqual([...new Set(fx.turns.filter(t => t.model === "host-codex-fixture").map(t => t.role))].sort(),
+      ["coordinator", "local_grill", "member_proxy"]);
+    await settings(p,"我的资料与 AI 算力");
+    await btn(p,"个人 API Key").click();
+    await label(p,"个人 API Key").fill(keyFor.get("pm"));
+    const byok = await mutate(p,btn(p,"使用个人 API Key"),"/me/credential","PUT");
+    assert.equal(byok.member.computeBackend.primary.credentialVaultRef, member.id);
+    await p.getByRole("button",{name:/Codex.*OAuth/}).click();
+    const switched = await mutate(p,btn(p,"使用本机 Codex"),"/codex/activate");
+    assert.equal(switched.computeBackend.primary.localRunnerNodeId, "host-local-codex");
+    assert.deepEqual(switched.computeBackend.fallback, byok.member.computeBackend.primary);
+    await p.context().close();
+    out("独立 AI 配置页、设备码复制与授权轮询、本机默认模型、零密钥零 Runner 的访谈与协商");
+  }
+  await verifyCodex();
   const users = {};
   let invite, space;
   for (const person of people) {
     const p = await newPage(), {role,name}=person;
+    if (role === "design") await p.setExtraHTTPHeaders({"x-forwarded-for":"192.0.2.10"});
     let connections=0;
     p.on("websocket", ws => { if (ws.url().includes("/api/v30/")) connections++; });
     await p.goto(invite ?? target);
@@ -174,24 +226,42 @@ async function walkthrough() {
     assert.deepEqual(enrolled.member.roles,["pm"]);
     space=enrolled.space.id;
     users[role]={p,id:enrolled.member.id,...person};
-    if (!invite) {
-      await mutate(p,btn(p,"复制邀请链接发给队友"),"/invites");
-      await btn(p,"下一步 · 连接 AI 助手").click();
-      await visible(btn(p,"DeepSeek"));
+    await visible(p.getByRole("heading",{name:"连接你的 AI 助手"}));
+    assert.equal(await p.locator(".vn-chat").count(), 0);
+    if (role === "design") {
+      await visible(label(p,"个人 API Key"));
+      await p.getByRole("button",{name:/Codex.*OAuth/}).click();
+      await visible(p.getByText(/远端成员请使用个人 API Key/));
+      await btn(p,"使用个人 API Key").click();
+    } else {
+      if (role === "frontend") {
+        await btn(p,"稍后再配，先逛工作区 →").click();
+        assert.equal(await p.locator(".vn-chat .vn-connect").count(), 0);
+        await btn(p,"未连接 AI · 去连接 →").click();
+      }
+      await btn(p,"个人 API Key").click();
     }
+    await visible(btn(p,"DeepSeek"));
     const key=label(p,"个人 API Key");
     assert.equal(await key.getAttribute("type"),"password");
     await key.fill(keyFor.get(role));
-    const bound=await mutate(p,btn(p,"连接助手"),"/me/credential","PUT");
+    const bound=await mutate(p,btn(p,"连接并进入工作区"),"/me/credential","PUT");
     assert.equal(bound.masked,"••••••••");
     await key.waitFor({state:"hidden"});
     assert.ok(!(await p.content()).includes(keyFor.get(role)));
+    await visible(p.locator(".vn-chat"));
+    assert.equal(await p.locator(".ai-setup,.vn-chat .vn-connect,.vn-ai-pill").count(), 0);
     if (!invite) {
+      await btn(p,"使用引导 / 飞书接入").click();
+      await p.getByRole("button",{name:/不用飞书，直接网页/}).click();
+      await mutate(p,btn(p,"复制邀请链接发给队友"),"/invites");
+      await btn(p,"下一步 · 连接 AI 助手").click();
       await btn(p,"下一步 · 开始对话").click();
       assert.equal(await p.locator(".vn-starters button").count(),3);
       await btn(p,"我来写第一句话").click();
     }
     await settings(p,"我的资料与 AI 算力");
+    await btn(p,"个人 API Key").click();
     await visible(p.getByPlaceholder("••••••••"));
     assert.equal(await key.inputValue(),"");
     await expand(p,"研发本地连接");
@@ -614,12 +684,28 @@ async function walkthrough() {
   await visible(p.getByText("已自动绑定你的飞书账号", {exact:true}));
   assert.ok(frames.some(f => f.page === p && f.kind === "feishu.connected" && f.entityId === started.sessionId));
   assert.equal((await getFS("")).member.imHandles.feishu, "ou_pm");
-  assert.equal(await p.getByLabel(/Agent 协商专用群/).locator("option").count(), 3);
-  await p.getByLabel(/Agent 协商专用群/).selectOption("oc_relay");
-  await p.getByLabel("允许外部飞书 Agent 机器人回帖参战").check();
-  await until(async()=>(await getFS("/feishu/config")).allowExternalAgentReplies,"relay enabled");
+  const relay = p.locator("details.fs-relay");
+  assert.equal(await relay.evaluate(el => el.open), false);
+  await visible(btn(p,"下一步：连接 AI 助手 →"));
   await shot(p,"09-feishu-wizard");
   assert.equal(await manual.evaluate(el => el.open), false);
+  await btn(p,"下一步：连接 AI 助手 →").click();
+  await visible(p.getByRole("heading",{name:"连接你的 AI 助手"}));
+  await btn(p,"稍后再配，先逛工作区 →").click();
+  await btn(p,"使用引导 / 飞书接入").click();
+  await p.getByRole("button",{name:/在飞书里用（团队推荐）/}).click();
+  await expand(p,"手动配置");
+  await p.getByRole("navigation",{name:"飞书引导步骤"}).getByRole("button",{name:/凭证与启动/}).click();
+  await btn(p,"返回工作区").click();
+  await visible(btn(p,"未连接 AI · 去连接 →"));
+  await btn(p,"使用引导 / 飞书接入").click();
+  await p.getByRole("button",{name:/在飞书里用（团队推荐）/}).click();
+  await expand(p,"把 AI 内部协商过程直播到飞书群");
+  await label(p,"选择直播群").locator("option[value=oc_project]").waitFor({state:"attached"});
+  assert.equal(await label(p,"选择直播群").locator("option").count(), 3);
+  await label(p,"选择直播群").selectOption("oc_relay");
+  await label(p,"允许群里其他外部 AI 机器人直接回复参与协商").check();
+  await until(async()=>(await getFS("/feishu/config")).allowExternalAgentReplies,"relay enabled");
   function dm(text){ fsBot.send("im.message.receive_v1",{sender:{sender_type:"user",sender_id:{open_id:"ou_pm"}},
     message:{message_id:"om_"+crypto.randomUUID(),message_type:"text",chat_type:"p2p",content:JSON.stringify({text})}}); }
   dm("飞书话题测试");
@@ -676,6 +762,8 @@ async function walkthrough() {
   assert.equal((await bounded(exited, "CLI scan completion"))[0], 0, command.log());
   assert.match(command.log(), /已连接 · 共识助手/);
   assert.ok(!command.log().includes(fsBot.secret));
+  await btn(p,"进入工作区 →").click();
+  await visible(p.locator(".vn-chat"));
   out("真实 SDK registerApp、浏览器 SVG 独立解码、零外部请求、扫码自动绑定、WebSocket 通知、长连接与两个分页群");
   out("构建版 vibe-git feishu setup --no-open 复用 Host，以当前管理员身份扫码完成并正常退出");
   out("折叠手动三步接入、HTTP 回调复制、凭证复用、私聊两轮访谈、冻结与外部 Agent 话题回帖");
@@ -684,7 +772,7 @@ async function walkthrough() {
   assert.deepEqual(problems, []);
   assert.equal(await mcp.stop(), 0);
   await cp(shots, resolve(project, "../evidence/v30-e2e-screenshots"), { recursive: true });
-  out("Chrome " + browser.version() + "：10 张 1440×900 截图，console.error / pageerror / HTTP 5xx 均为 0");
+  out("Chrome " + browser.version() + "：11 张 1440×900 截图，console.error / pageerror / HTTP 5xx 均为 0");
 }
 
 try {

@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { reactive, ref } from "vue";
+import { reactive, ref, watch } from "vue";
+import { v30 as V } from "@vibe-git/protocol";
 import { useVNext } from "./store";
 import { backends, kinds, modes, roles } from "./labels";
 import AiConnection from "./AiConnection.vue";
@@ -12,10 +13,22 @@ const profile = reactive({
   defaultDelegationMode: me.defaultDelegationMode
 });
 const modules = ref(me.ownedModuleIds.join(", ")),
-  backend = ref(me.computeBackend.primary.kind);
+  backend = ref("");
 const agent = ref(me.computeBackend.primary.orcaAgentId ?? "codex"),
   fallback = ref(!!me.computeBackend.fallback),
   token = ref("");
+watch([
+  () => {
+    const spec = s.data?.member.computeBackend.primary;
+    return spec && V.isHostCodex(spec) ? V.hostCodexNodeId : spec?.kind ?? "";
+  },
+  () => !!s.data?.member.computeBackend.fallback,
+  () => s.data?.member.computeBackend.primary.orcaAgentId ?? "codex"
+], ([kind, backup, agentId]) => {
+  backend.value = kind;
+  fallback.value = backup;
+  agent.value = agentId;
+}, { immediate: true });
 </script>
 <template>
   <div class="vn-grid">
@@ -71,14 +84,15 @@ const agent = ref(me.computeBackend.primary.orcaAgentId ?? "codex"),
         >
           <label
             >运行位置<select v-model="backend">
-              <option v-for="(name, id) in backends" :value="id">{{ name }}</option>
+              <option v-if="V.isHostCodex(s.data!.member.computeBackend.primary)" :value="V.hostCodexNodeId" disabled>本机 Codex（已启用）</option>
+              <option v-for="(name, id) in backends" :value="id">{{ id === 'codex_local' ? '个人电脑上的 Codex Runner' : name }}</option>
             </select></label
           >
           <label v-if="backend === 'orca_orchestration'">Orca 代理标识<input v-model.trim="agent" required /></label>
-          <label v-if="backend !== 'api_key'" class="vn-check"
+          <label v-if="backend !== 'api_key' && backend !== V.hostCodexNodeId" class="vn-check"
             ><input type="checkbox" v-model="fallback" />离线时使用我的网页密钥</label
           >
-          <button :disabled="s.busy">保存调度设置</button>
+          <button :disabled="s.busy || backend === V.hostCodexNodeId">保存调度设置</button>
         </form>
         <button
           @click="

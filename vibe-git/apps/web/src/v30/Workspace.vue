@@ -4,7 +4,7 @@ import type { v30 as V } from "@vibe-git/protocol";
 import Icon from "../components/Icon.vue";
 import { useVNext } from "./store";
 import { backends, kinds, modes, cardNeedsMe, roles, shortSha, statuses, anchorLabel } from "./labels";
-import AiConnection from "./AiConnection.vue";
+import AiSetupPage from "./AiSetupPage.vue";
 import OnboardingGuide from "./OnboardingGuide.vue";
 import { starterPrompts } from "./labels";
 import ChatComposer from "./ChatComposer.vue";
@@ -40,12 +40,23 @@ const settingsSections = {
   ledger: "生效规范与历史决议",
   governance: "通知与团队治理"
 } as const;
-const connected = computed(
-  () =>
-    !!s.data &&
-    (s.data.member.computeBackend.primary.kind !== "api_key" ||
-      !!s.data.member.computeBackend.primary.credentialVaultRef)
-);
+const connected = computed(() => {
+  const primary = s.data?.member.computeBackend.primary;
+  return primary?.kind === "codex_local" || (primary?.kind === "orca_orchestration" && !!primary.orcaAgentId) ||
+    (primary?.kind === "api_key" && !!primary.credentialVaultRef);
+});
+const skipKey = computed(() => s.data ? "vn-ai-skip:" + s.data.space.id + ":" + s.data.member.id : "");
+const aiSkipped = ref(false);
+watch(skipKey, key => { aiSkipped.value = !!key && localStorage.getItem(key) === "1"; }, { immediate: true });
+function skipAi() {
+  localStorage.setItem(skipKey.value, "1");
+  aiSkipped.value = true;
+}
+function openAi() {
+  localStorage.removeItem(skipKey.value);
+  aiSkipped.value = false;
+  guidePath("");
+}
 const options = reactive({
   title: "",
   members: null as string[] | null,
@@ -125,6 +136,7 @@ async function enroll() {
   setup.value = false;
   fromInvite.value = false;
   await s.init(result.space.id);
+  if (guide.value !== "feishu") guidePath("");
 }
 async function copyInvite() {
   const { invite } = await s.api<{ invite: string }>(s.base + "/invites", "POST");
@@ -221,7 +233,7 @@ const runName = (id: string) => s.data?.runs.find((r) => r.id === id)?.title ?? 
       ><button class="primary">打开待办</button>
     </form>
     <OnboardingGuide v-else-if="guide || setup || !s.data" :path="guide" :connected="connected" :copied="copied" :invitation="invitation"
-      @path="guidePath" @invite="s.act(copyInvite)" @start="text=>{guidePath('');s.act(()=>start(text))}">
+      @path="guidePath" @connect="openAi" @invite="s.act(copyInvite)" @start="text=>{guidePath('');s.act(()=>start(text))}">
       <template #enroll><form class="vn-panel vn-enroll" @submit.prevent="s.act(enroll)">
       <div class="vn-mark"><Icon name="people" :size="24" /></div>
       <h1>{{ joining ? "加入协作空间" : "创建协作空间" }}</h1>
@@ -238,6 +250,7 @@ const runName = (id: string) => s.data?.runs.find((r) => r.id === id)?.title ?? 
       <button class="primary" :disabled="s.busy">{{ joining ? "加入" : "创建并进入" }}</button>
       <button v-if="s.data" type="button" @click="setup = false">返回对话</button>
     </form></template></OnboardingGuide>
+    <AiSetupPage v-else-if="!connected && !aiSkipped" :key="skipKey" @skip="skipAi" />
     <div v-else class="vn-layout">
       <aside class="vn-sidebar">
         <div class="vn-space">
@@ -296,6 +309,7 @@ const runName = (id: string) => s.data?.runs.find((r) => r.id === id)?.title ?? 
         <button class="vn-settings-btn" @click="openSettings"><Icon name="settings" />更多与设置</button>
       </aside>
       <section class="vn-chat" aria-label="协作对话">
+        <button v-if="!connected" class="vn-ai-pill" @click="openAi">未连接 AI · 去连接 →</button>
         <div v-if="todos.length" class="vn-todo">
           <strong>轮到你了 · {{ todos.length }} 项待办</strong>
           <button @click="s.act(() => handle(todos[0]!))">{{ todos[0]!.text }} →</button>
@@ -358,7 +372,6 @@ const runName = (id: string) => s.data?.runs.find((r) => r.id === id)?.title ?? 
             }}
           </button>
         </div>
-        <AiConnection v-if="!connected" compact :key="s.spaceId" />
         <div v-if="retry && s.detail && !s.detail.context.exchanges.length && !s.busy" class="vn-note">
           议题已创建，首条消息尚未送达。<button
             @click="

@@ -1,4 +1,4 @@
-import type { v30 as V } from "@vibe-git/protocol";
+import { v30 as V } from "@vibe-git/protocol";
 import { hash } from "./repository.js";
 const plain = (content: string) => ({ tag: "plain_text", content });
 const line = (content: string) => ({ tag: "div", text: plain(content) });
@@ -55,7 +55,7 @@ export function grillCard(
         : [])
     ]),
     actions(btn("确认我的想法", { ...base, action: "grill_freeze" }, true)),
-    ...(!member.computeBackend.primary.credentialVaultRef ? aiForm(base) : [])
+    ...(!V.canRunOnHost(member.computeBackend.primary) ? aiForm(base) : [])
   ]);
 }
 export const notice = (title: string, text: string) => card(title, [line(text)]);
@@ -102,7 +102,7 @@ export function decisionCard(c: V.DecisionCard, member: V.Member) {
       els.push(
         line("方案 D · " + c.customOptionD.statement + "\n" + (c.customOptionD.ambiguityNotes ?? "正在核对表述"))
       );
-    if (!member.computeBackend.primary.credentialVaultRef) els.push(...aiForm(base));
+    if (!V.canRunOnHost(member.computeBackend.primary)) els.push(...aiForm(base));
     els.push(
       form("提交方案 D", value("custom"), [
         ["statement", "方案 D 的具体结论"],

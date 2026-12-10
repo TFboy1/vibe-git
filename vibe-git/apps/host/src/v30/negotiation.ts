@@ -2,7 +2,7 @@ import { Type as T, type Static } from "@sinclair/typebox";
 import { v30 as V } from "@vibe-git/protocol";
 import { badRequest, DomainError, forbidden, invalidState } from "../domain/errors.js";
 import { auditBudget } from "./governance.js";
-import { BudgetStop, readOnlyTools, type ApiKeyAdapter } from "./compute.js";
+import { BudgetStop, readOnlyTools, type HostCompute } from "./compute.js";
 import { Dispatcher, WaitingForRunner } from "./dispatcher.js";
 import { checkBoundaries } from "./guardrails.js";
 import { escalate } from "./decisions.js";
@@ -88,7 +88,7 @@ export class Negotiator {
   private readonly timers = new Map<string, NodeJS.Timeout>();
   constructor(
     readonly repo: Repository,
-    readonly adapter: ApiKeyAdapter,
+    readonly adapter: HostCompute,
     readonly dispatcher = new Dispatcher(repo, adapter)
   ) {
     dispatcher.onReady = (run) => this.resume(run);

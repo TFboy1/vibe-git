@@ -1,7 +1,7 @@
 import { Type as T } from "@sinclair/typebox";
 import { v30 as V } from "@vibe-git/protocol";
 import { badRequest, invalidState } from "../domain/errors.js";
-import { ApiKeyAdapter, readOnlyTools } from "./compute.js";
+import { HostCompute, readOnlyTools } from "./compute.js";
 import { hash, now, uid, type Repository } from "./repository.js";
 import { assertAnchor } from "./spec.js";
 
@@ -54,7 +54,7 @@ const remit: Record<V.DomainRole, string> = {
 };
 export async function interview(
   repo: Repository,
-  adapter: ApiKeyAdapter,
+  adapter: HostCompute,
   run: V.Run,
   member: V.Member,
   mode: "fast" | "full",

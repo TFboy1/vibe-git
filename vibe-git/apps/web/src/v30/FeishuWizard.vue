@@ -3,7 +3,8 @@ import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { v30 as V } from "@vibe-git/protocol";
 import Icon from "../components/Icon.vue";
 import { useVNext } from "./store";
-const emit = defineEmits<{ finish: [] }>();
+const emit = defineEmits<{ finish: []; connect: [] }>();
+defineProps<{ aiReady: boolean }>();
 const s = useVNext(),
   step = ref(1),
   config = ref<V.FeishuBridgeConfig>(),
@@ -169,24 +170,27 @@ async function saveGroup() {
 </script>
 <template>
   <section>
-    <div v-if="config?.status === 'connected' && !pending" class="vn-guide-body fs-connected">
-      <div class="fs-success"><Icon name="check" :size="26" /></div>
-      <h1 role="status">已连接 · {{ config.botName }}</h1>
-      <p>完成！现在直接在飞书里给机器人发句话就能开始协作。</p>
-      <p v-if="session?.boundOpenId" class="fs-bound"><Icon name="link" :size="16" />已自动绑定你的飞书账号</p>
-      <div class="fs-relay">
-        <label>Agent 协商专用群（让 Agent 在飞书话题里互通）
-          <select v-model="group" :disabled="busy" @change="action(saveGroup)">
-            <option value="">暂不开启话题同步</option>
-            <option v-for="c in groups" :key="c.chatId" :value="c.chatId">{{ c.name }}</option>
-          </select>
-        </label>
-        <label class="vn-check"><input type="checkbox" v-model="external" :disabled="busy || !group"
-          @change="action(saveGroup)" />允许外部飞书 Agent 机器人回帖参战</label>
-        <p v-if="external"><small>将受信任的 Agent 加入专用群。作业待答时，Host 也会读取该话题的回复。</small></p>
+    <template v-if="config?.status === 'connected' && !pending">
+      <div class="vn-guide-body fs-connected">
+        <div class="fs-success"><Icon name="check" :size="26" /></div>
+        <h1 role="status">已连接 · {{ config.botName }}</h1>
+        <p>完成！现在直接在飞书里给机器人发句话就能开始协作。</p>
+        <p v-if="session?.boundOpenId || s.data?.member.imHandles?.feishu" class="fs-bound"><Icon name="link" :size="16" />已自动绑定你的飞书账号</p>
+        <footer><button class="primary" @click="aiReady ? emit('finish') : emit('connect')">{{ aiReady ? '进入工作区 →' : '下一步：连接 AI 助手 →' }}</button></footer>
       </div>
-      <button class="primary" @click="emit('finish')">返回工作区 <Icon name="arrow" /></button>
-    </div>
+      <details class="fs-details fs-relay">
+        <summary>高级（可选）：把 AI 内部协商过程直播到飞书群</summary>
+        <p>不开启完全不影响你在飞书私聊问答、拍板和签收。开启后，每个需求会在你指定的群里建一条话题，展示各 AI 互相核对代码的过程。</p>
+        <label for="fs-relay-group">选择直播群</label>
+        <select id="fs-relay-group" v-model="group" :disabled="busy" @change="action(saveGroup)">
+          <option value="">暂不开启（仅在后台自动对齐）</option>
+          <option v-for="c in groups" :key="c.chatId" :value="c.chatId">{{ c.name }}</option>
+        </select>
+        <label class="vn-check"><input type="checkbox" v-model="external" :disabled="busy || !group" aria-describedby="relay-hint"
+          @change="action(saveGroup)" />允许群里其他外部 AI 机器人直接回复参与协商</label>
+        <p><small id="relay-hint">仅在团队成员有自己独立部署的飞书机器人时才需要勾选</small></p>
+      </details>
+    </template>
     <template v-else-if="canManage">
       <div class="vn-guide-intro">
         <p class="fs-method">扫码一键接入（推荐，30 秒搞定）</p>
@@ -359,7 +363,8 @@ async function saveGroup() {
 .fs-actions { display: flex; gap: 8px; margin-top: 14px; }
 .fs-connected { margin-top: 30px; background: #f0f7f2; border-color: #b5d1bf; }
 .fs-success { display: grid; place-items: center; width: 46px; height: 46px; margin-bottom: 12px; border-radius: 50%; background: #d6eadc; color: #205a3e; }
-.fs-relay { max-width: 520px; margin: 16px 0 20px; border-top: 1px solid #cbded1; padding-top: 12px; }
+.fs-relay { border-bottom: 1px solid var(--vn-line); padding-bottom: 12px; }
+.fs-relay select { display: block; width: min(100%, 520px); margin-bottom: 12px; }
 .fs-details { margin-top: 18px; }
 .fs-details > summary { padding: 6px 0; cursor: pointer; color: var(--vn-green); }
 </style>

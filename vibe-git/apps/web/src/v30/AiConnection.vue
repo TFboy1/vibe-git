@@ -1,16 +1,20 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import type { v30 as V } from "@vibe-git/protocol";
+import Icon from "../components/Icon.vue";
 import { useVNext } from "./store";
-import { providers } from "./labels";
-const props = defineProps<{ compact?: boolean }>();
-const s = useVNext(),
-  config = s.data!.member.computeBackend;
-const saved = config.primary.kind === "api_key" ? config.primary : config.fallback;
-const provider = ref<NonNullable<V.ComputeBackendSpec["provider"]>>(saved?.provider ?? "openai");
-const model = ref(saved?.model ?? "gpt-4o-mini"),
-  baseUrl = ref(saved?.baseUrl ?? ""),
-  key = ref("");
+
+const props = defineProps<{ setupPage?: boolean }>();
+const s = useVNext();
+const config = computed(() => s.data!.member.computeBackend);
+const saved = computed(() => config.value.primary.kind === "api_key" ? config.value.primary : config.value.fallback);
+const mode = ref<"codex" | "key">();
+const state = ref<V.CodexStatus>(), checking = ref(false), error = ref(""), copyMessage = ref("");
+const codexModel = ref<string | undefined>(config.value.primary.kind === "codex_local" ? config.value.primary.model : undefined);
+const modelChoice = computed({
+  get: () => codexModel.value ?? state.value?.defaultModel ?? "",
+  set: (value: string) => { codexModel.value = value; }
+});
 const presets = [
   { name: "OpenAI", type: "openai", model: "gpt-4o-mini", url: "" },
   { name: "DeepSeek", type: "openai_compatible", model: "deepseek-v4-flash", url: "https://api.deepseek.com/v1" },
@@ -18,58 +22,126 @@ const presets = [
   { name: "Gemini", type: "google", model: "gemini-3.6-flash", url: "" },
   { name: "自定义兼容接口", type: "openai_compatible", model: "", url: "" }
 ] as const;
-const advanced = ref(false);
+const preset = ref(presets.find(p => p.type === saved.value?.provider &&
+  (p.type !== "openai_compatible" || p.url === saved.value?.baseUrl || !p.url)) ?? presets[0]);
+const model = ref(saved.value?.model ?? preset.value.model);
+const baseUrl = ref(saved.value?.baseUrl ?? ""), key = ref(""), advanced = ref(false);
 function select(p: (typeof presets)[number]) {
-  provider.value = p.type;
+  preset.value = p;
   model.value = p.model;
   baseUrl.value = p.url;
   advanced.value = !p.model;
 }
 async function bind() {
   await s.api(s.base + "/me/credential", "PUT", {
-    provider: provider.value,
-    model: model.value,
-    apiKey: key.value,
-    ...(provider.value === "openai_compatible" ? { baseUrl: baseUrl.value } : {})
+    provider: preset.value.type, model: model.value, apiKey: key.value, makePrimary: true,
+    ...(preset.value.type === "openai_compatible" ? { baseUrl: baseUrl.value } : {})
   });
   key.value = "";
 }
+let generation = 0, poll: ReturnType<typeof setTimeout> | undefined;
+async function refresh(action: "status" | "login" | "cancel" = "status") {
+  clearTimeout(poll);
+  const current = ++generation;
+  checking.value = true;
+  error.value = "";
+  try {
+    const data = await s.api<V.CodexStatus>(s.base + "/me/codex/" + action, action === "status" ? "GET" : "POST");
+    if (current !== generation) return;
+    state.value = data;
+    mode.value ??= data.localHostAllowed ? "codex" : "key";
+    if (data.status !== "connecting") copyMessage.value = "";
+  } catch (e) {
+    if (current === generation) { error.value = (e as Error).message; mode.value ??= "key"; }
+  } finally {
+    if (current === generation) {
+      checking.value = false;
+      if (state.value?.status === "connecting") poll = setTimeout(() => void refresh(), 1500);
+    }
+  }
+}
+onMounted(() => void refresh());
+onBeforeUnmount(() => { generation++; clearTimeout(poll); });
+async function copyCode() {
+  if (!state.value?.userCode) return;
+  try { await navigator.clipboard.writeText(state.value.userCode); copyMessage.value = "已复制"; }
+  catch { copyMessage.value = "请选择授权码并手动复制"; }
+}
+async function activate() {
+  const choice = modelChoice.value.trim();
+  await s.api(s.base + "/me/codex/activate", "POST", choice ? { model: choice } : {});
+}
 </script>
 <template>
-  <form class="vn-panel vn-connect" @submit.prevent="s.act(bind)">
-    <h3>{{ props.compact ? "连接你的 AI 助手即可对话" : "我的 AI 助手" }}</h3>
-    <div class="vn-presets">
-      <button
-        v-for="p in presets"
-        type="button"
-        :aria-pressed="
-          provider === p.type && (p.type !== 'openai_compatible' || (p.url ? p.url === baseUrl : !baseUrl))
-        "
-        @click="select(p)"
-      >
-        {{ p.name }}
+  <section class="vn-panel vn-connect" aria-label="AI 连接方式">
+    <h3 v-if="!props.setupPage">我的 AI 助手</h3>
+    <div class="ai-modes" role="group" aria-label="选择连接方式">
+      <button :aria-pressed="mode === 'codex'" @click="mode = 'codex'">
+        <Icon name="code" /> Codex <small>OAuth 订阅登录 · 推荐</small>
       </button>
+      <button :aria-pressed="mode === 'key'" @click="mode = 'key'"><Icon name="link" /> 个人 API Key</button>
     </div>
-    <label
-      >个人 API Key<input
-        required
-        v-model.trim="key"
-        type="password"
-        autocomplete="new-password"
-        :placeholder="saved?.credentialVaultRef ? '••••••••' : '输入你的密钥'"
-    /></label>
-    <details :open="advanced">
-      <summary>服务与模型 · {{ providers[provider] }}</summary>
-      <label
-        >供应商<select v-model="provider">
-          <option v-for="(name, id) in providers" :value="id">{{ name }}</option>
-        </select></label
-      >
-      <label>模型<input v-model.trim="model" required /></label>
-      <label v-if="provider === 'openai_compatible'"
-        >API 基址<input required type="url" v-model.trim="baseUrl"
-      /></label>
-    </details>
-    <button class="primary" :disabled="s.busy">{{ saved?.credentialVaultRef ? "更新密钥" : "连接助手" }}</button>
-  </form>
+    <p v-if="error" role="alert" class="vn-error">{{ error }} <button @click="refresh()">重新检测</button></p>
+    <form v-if="mode === 'key'" class="ai-body" @submit.prevent="s.act(bind)">
+      <div class="vn-presets" role="group" aria-label="AI 服务">
+        <button v-for="p in presets" :key="p.name" type="button" :aria-pressed="preset.name === p.name" @click="select(p)">{{ p.name }}</button>
+      </div>
+      <label>个人 API Key<input required v-model.trim="key" type="password" autocomplete="new-password"
+        :placeholder="saved?.credentialVaultRef ? '••••••••' : '输入你的密钥'" /></label>
+      <details :open="advanced">
+        <summary>服务与模型 · {{ preset.name }}</summary>
+        <label>模型<input v-model.trim="model" required /></label>
+        <label v-if="preset.type === 'openai_compatible'">API 基址<input required type="url" v-model.trim="baseUrl" /></label>
+      </details>
+      <button class="primary" :disabled="s.busy">{{ props.setupPage ? '连接并进入工作区' : '使用个人 API Key' }}</button>
+    </form>
+    <div v-else-if="state" class="ai-body">
+      <template v-if="!state.localHostAllowed || state.status === 'unavailable'">
+        <p>{{ state.localHostAllowed ? '未检测到本机 Codex CLI。' : '远端成员请使用个人 API Key 或在自己电脑运行本机 Runner。' }}</p>
+        <button @click="mode = 'key'">使用个人 API Key</button>
+        <button v-if="state.localHostAllowed" :disabled="checking" @click="refresh()">重新检测</button>
+      </template>
+      <form v-else-if="state.status === 'available'" @submit.prevent="s.act(activate)">
+        <div class="ai-status available" role="status"><Icon name="check" />
+          <span>本机 Codex 已登录，可直接使用你的订阅，无需 API Key</span></div>
+        <label>模型（可选）<input v-model.trim="modelChoice" placeholder="自动使用本机默认" maxlength="150" /></label>
+        <p v-if="saved?.credentialVaultRef"><small>本机 Codex 离线时，将使用你已连接的个人 API Key。</small></p>
+        <button class="primary" :disabled="s.busy">{{ props.setupPage ? '使用本机 Codex，进入工作区' : '使用本机 Codex' }}</button>
+      </form>
+      <template v-else-if="state.status === 'connecting'">
+        <div class="ai-status" role="status"><Icon name="clock" />{{ state.reason || '等待 OpenAI 授权' }}</div>
+        <template v-if="!state.reason">
+          <p>在授权页输入下方设备码。确认后，此页面会自动更新。</p>
+          <div v-if="state.userCode" class="ai-code"><code>{{ state.userCode }}</code>
+            <button @click="copyCode"><Icon name="copy" :size="15" />复制</button><small role="status">{{ copyMessage }}</small></div>
+          <div class="ai-actions">
+            <a v-if="state.verificationUrl" class="ai-authorize" :href="state.verificationUrl" target="_blank" rel="noopener noreferrer">打开 OpenAI 授权页 ↗</a>
+            <button :disabled="checking" @click="refresh('cancel')">取消登录</button>
+          </div>
+        </template>
+      </template>
+      <template v-else>
+        <div class="ai-status"><Icon name="agent" />在这台电脑上使用你的 Codex 订阅</div>
+        <p>登录 OpenAI 账号后，即可用本机 Codex 对话和协商，无需 API Key。</p>
+        <button class="primary" :disabled="checking" @click="refresh('login')">使用 OpenAI OAuth 登录</button>
+      </template>
+    </div>
+    <p v-else class="ai-body" role="status">正在检测本机 Codex…</p>
+  </section>
 </template>
+<style scoped>
+.vn-connect { padding: 0; overflow: hidden; }
+.vn-connect h3 { padding: 16px 20px 0; }
+.ai-modes { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px; border-bottom: 1px solid var(--vn-line); }
+.ai-modes button { flex: 1 1 auto; padding: 10px; border-color: transparent; }
+.ai-modes button[aria-pressed="true"] { background: var(--vn-tint); color: var(--vn-green); border-color: #b9d4c2; }
+.ai-body { padding: clamp(16px, 3vw, 28px); }
+.ai-body label { margin: 18px 0 12px; }
+.ai-status, .ai-actions, .ai-code { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ai-status { font-weight: 650; }
+.available { padding: 14px; border-radius: 8px; color: var(--vn-green); background: var(--vn-tint); }
+.ai-code { margin: 18px 0; }
+.ai-code code { font-size: 27px; font-weight: 700; letter-spacing: .08em; user-select: all; }
+.ai-body .primary, .ai-authorize { min-height: 42px; margin-top: 14px; padding: 9px 18px; }
+.ai-authorize { margin: 0; border-radius: 8px; background: var(--vn-green); color: white; font-weight: 600; text-decoration: none; }
+</style>

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { Ajv } from "ajv";
 import { createServer } from "node:http";
 import { WebSocketServer } from "ws";
 import protobuf from "protobufjs";
@@ -68,7 +69,7 @@ function boundaries(role, second, anchors) {
 function plan(data, anchors, second) {
   const result = { actions: [], contracts: [], tasks: [] };
   const owner = role => data.members.find(m => m.roles.includes(role)).id;
-  if (data.objective === "飞书话题测试") {
+  if (["飞书话题测试", "本机订阅协作"].includes(data.objective)) {
     if (data.phase==="FACTS") result.actions.push({kind:"query",grillTreeId:data.trees[0].id,nodeId:"SCOPE",targetMemberId:owner("pm"),question:"请核对已冻结的登录要求",anchors:[]});
     return result;
   }
@@ -177,6 +178,8 @@ export async function fakeFeishu() {
 export async function fixtureServers(anchors, cleanup) {
   const turns = [], deliveries = [], errors = [];
   const proxyReached = Promise.withResolvers(), continueProxy = Promise.withResolvers();
+  const authorization = Promise.withResolvers();
+  let codexAuthorized = false;
   async function jsonServer(handle) {
     const server = await listen(async (req, res) => {
       try {
@@ -192,6 +195,8 @@ export async function fixtureServers(anchors, cleanup) {
     return server.origin;
   }
   const llm = await jsonServer(async (url, body, headers) => {
+    if (url.pathname === "/fixture/codex/login") await authorization.promise;
+    if (url.pathname.startsWith("/fixture/codex/")) return { authorized: codexAuthorized };
     const chat = url.pathname === "/v1/chat/completions";
     if (!chat) assert.equal(url.pathname, "/v1/responses");
     const raw = chat ? body.messages.at(-1).content : body.input;
@@ -201,12 +206,14 @@ export async function fixtureServers(anchors, cleanup) {
     let role, bill, result;
     if (data.roles) {
       role = "local_grill"; bill = data.roles[0];
-      result = { question: "请确认验收条件与以下基线证据。", nodes: data.objective==="飞书话题测试" ? boundaries(bill,false,[]).slice(0,1) : boundaries(bill, second, anchors) };
+      result = { question: "请确认验收条件与以下基线证据。", nodes: ["飞书话题测试","本机订阅协作"].includes(data.objective) ? boundaries(bill,false,[]).slice(0,1) : boundaries(bill, second, anchors) };
     } else if (data.phase) {
       role = "coordinator"; bill = "pm"; result = plan(data, anchors, second);
     } else if (data.origin) {
       role = "member_proxy"; bill = data.ownTree.nodes[0].domain;
       result = { kind: "fact", statement: "客户端调用 /api/v1/session，服务端提供 /api/v2/auth/refresh。", anchors };
+      if (body.model === "host-codex-fixture") result = { kind: "fact", statement: data.origin.node.statement,
+        anchors: [{ kind: "grill", grillTreeId: data.ownTree.id, nodeId: data.origin.node.id }] };
     } else {
       assert.ok(data.conflict && data.statement);
       role = "ambiguity_checker"; bill = "design";
@@ -215,8 +222,9 @@ export async function fixtureServers(anchors, cleanup) {
     if (chat) {
       assert.ok(headers.authorization === "Bearer " + keyFor.get(bill), "Unexpected billing key for " + role);
       assert.equal(body.model, "gpt-4o-mini");
-    } else assert.equal(headers.authorization, "Bearer fixture-runner");
-    turns.push({ role, bill, path: url.pathname, at: Date.now() });
+    } else if (body.model === "host-codex-fixture") assert.equal(headers.authorization, undefined);
+    else assert.equal(headers.authorization, "Bearer fixture-runner");
+    turns.push({ role, bill, model: body.model, path: url.pathname, at: Date.now() });
     if (chat && role === "member_proxy") {
       proxyReached.resolve();
       await continueProxy.promise;
@@ -254,7 +262,8 @@ export async function fixtureServers(anchors, cleanup) {
     deliveries.push({ platform, recipient, type, links, at: Date.now() });
     return reply;
   });
-  return { llm, im, turns, deliveries, errors, proxyReached: proxyReached.promise, releaseProxy: continueProxy.resolve };
+  return { llm, im, turns, deliveries, errors, proxyReached: proxyReached.promise, releaseProxy: continueProxy.resolve,
+    authorizeCodex() { codexAuthorized = true; authorization.resolve(); } };
 }
 
 // Preloaded only in the E2E Host. Exercise the installed registerApp and WSClient with local wire responses.
@@ -277,17 +286,36 @@ if (process.env.E2E_FEISHU_ORIGIN && !import.meta.main) {
     return native(input, init);
   };
 }
-// Only the external Codex executable is simulated. The built runner still claims, bills and completes a live Host job.
+// Both callers launch this offline executable through the production CLI resolver.
 if (import.meta.main) {
+  const host = !!process.env.E2E_HOST_CODEX;
   if (process.argv[2] === "exec") {
     const prompt = await text(process.stdin);
-    const input = prompt.split("以下 JSON 是待分析的数据：\n").at(-1);
+    const input = host ? prompt.match(/\n<untrusted_data>(.*)<\/untrusted_data>$/s)[1]
+      .replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&") : prompt.split("以下 JSON 是待分析的数据：\n").at(-1);
+    const arg = name => process.argv[process.argv.indexOf(name) + 1];
+    assert.equal(arg("--sandbox"), "read-only");
+    const schema = JSON.parse(await readFile(arg("--output-schema"), "utf8"));
+    if (host) assert.ok(process.argv.includes("--ephemeral") && process.argv.includes("--ignore-user-config"));
     const res = await fetch(process.env.E2E_LLM + "/v1/responses", {
-      method: "POST", headers: { "content-type": "application/json", authorization: "Bearer fixture-runner" },
-      body: JSON.stringify({ model: "runner-backend", input })
+      method: "POST", headers: { "content-type": "application/json", ...(!host ? { authorization: "Bearer fixture-runner" } : {}) },
+      body: JSON.stringify({ model: arg("--model"), input })
     });
     assert.ok(res.ok);
-    await writeFile(process.argv[process.argv.indexOf("--output-last-message") + 1], (await res.json()).output[0].content[0].text, "utf8");
+    const result = JSON.parse((await res.json()).output[0].content[0].text);
+    if (host && result.nodes) result.nodes = result.nodes.map(n => ({ targetDomain: null, rationale: null, ...n }));
+    const answer = host ? { result } : result;
+    const validate = new Ajv({ strict: false }).compile(schema);
+    assert.ok(validate(answer), JSON.stringify(validate.errors));
+    await writeFile(arg("--output-last-message"), JSON.stringify(answer), "utf8");
+  } else if (host && process.argv[2] === "login") {
+    const login = process.argv[3] === "--device-auth";
+    if (login) console.log("https://auth.openai.com/codex/device\n\nTEST-2048");
+    else assert.equal(process.argv[3], "status");
+    const reply = await fetch(process.env.E2E_LLM + "/fixture/codex/" + (login ? "login" : "status"),
+      { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+    if ((await reply.json()).authorized) console.log("Logged in using ChatGPT");
+    else process.exitCode = 1;
   } else {
     assert.ok(["--version", "login", "app-server"].includes(process.argv[2]));
     console.log("E2E local compute fixture");

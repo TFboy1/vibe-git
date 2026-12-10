@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import Icon from "../components/Icon.vue";
-import AiConnection from "./AiConnection.vue";
 import FeishuWizard from "./FeishuWizard.vue";
 import { useVNext } from "./store";
 import { starterPrompts } from "./labels";
@@ -11,7 +10,7 @@ const props = defineProps<{
   copied: boolean;
   invitation: string;
 }>();
-const emit = defineEmits<{ path: [value: typeof props.path]; invite: []; start: [message: string] }>();
+const emit = defineEmits<{ path: [value: typeof props.path]; invite: []; connect: []; start: [message: string] }>();
 const s = useVNext(),
   step = ref(1),
   feedback = ref("");
@@ -71,7 +70,7 @@ async function copyCli() {
         </button>
       </div>
     </section>
-    <FeishuWizard v-else-if="path === 'feishu'" @finish="emit('path', '')"
+    <FeishuWizard v-else-if="path === 'feishu'" :ai-ready="connected" @finish="emit('path', '')" @connect="emit('connect')"
       ><template #enroll><slot name="enroll" /></template
     ></FeishuWizard>
     <section v-else>
@@ -102,7 +101,7 @@ async function copyCli() {
         >
         <template v-else-if="step === 2"
           ><h2>第 2 步 · 连接 AI 助手（1 分钟）</h2>
-          <AiConnection v-if="!connected" />
+          <button v-if="!connected" class="primary" @click="emit('connect')">连接你的 AI 助手</button>
           <p v-else class="vn-connected">你的助手已连接</p>
           <details>
             <summary>研发可选：一键复制本机 Codex / MCP 命令</summary>

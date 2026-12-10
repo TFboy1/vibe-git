@@ -28,6 +28,19 @@ export const ComputeBackendSpec = object({
   localRunnerNodeId: optional(str)
 });
 export type ComputeBackendSpec = Static<typeof ComputeBackendSpec>;
+export const hostCodexNodeId = "host-local-codex";
+export const isHostCodex = (spec: ComputeBackendSpec) =>
+  spec.kind === "codex_local" && spec.localRunnerNodeId === hostCodexNodeId;
+export const canRunOnHost = (spec: ComputeBackendSpec) =>
+  isHostCodex(spec) || (spec.kind === "api_key" && !!spec.credentialVaultRef);
+export interface CodexStatus {
+  status: "available" | "connecting" | "login_required" | "unavailable";
+  localHostAllowed: boolean;
+  defaultModel?: string;
+  verificationUrl?: string;
+  userCode?: string;
+  reason?: string;
+}
 export const MemberComputeBackendConfig = object({
   primary: ComputeBackendSpec,
   fallback: optional(T.Union([ComputeBackendSpec, T.Null()]))
