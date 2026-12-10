@@ -9,7 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
-import { fixtureServers, git, keyFor, listen, people, repositories } from "./vnext-e2e-fixtures.mjs";
+import { fakeFeishu, fixtureServers, git, keyFor, listen, people, repositories } from "./vnext-e2e-fixtures.mjs";
 
 const project = resolve(import.meta.dirname, ".."), cli = join(project, "apps/cli/dist/index.js");
 const tempRoot = resolve(tmpdir()), root = await mkdtemp(join(tempRoot, "vnext-live-"));
@@ -86,7 +86,7 @@ async function shot(page, file, target) {
   else await page.evaluate(() => scrollTo(0, 0));
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "Horizontal overflow: " + file);
   assert.ok(!(await page.locator("body").innerText()).includes("Host 内部错误"));
-  assert.doesNotMatch(await page.locator(".vn-chat").innerText(), /\b(?:StakeholderNode|CodeNode|tiered|strict|autonomous_ratify|api_key|codex_local|orca_orchestration|HARD|FLEXIBLE|DELEGATED|OPEN_Q|VALIDATING_CUSTOM_OPTION|AWAITING_VERIFY|NO_PROGRESS|CLARIFY_QUERY|QUERY_RESPONSE|CONTRACT_DRAFT|FACTS|CONVERGENCE)\b|\b[a-f0-9]{40,64}\b/);
+  if (await page.locator(".vn-chat").count()) assert.doesNotMatch(await page.locator(".vn-chat").innerText(), /\b(?:StakeholderNode|CodeNode|tiered|strict|autonomous_ratify|api_key|codex_local|orca_orchestration|HARD|FLEXIBLE|DELEGATED|OPEN_Q|VALIDATING_CUSTOM_OPTION|AWAITING_VERIFY|NO_PROGRESS|CLARIFY_QUERY|QUERY_RESPONSE|CONTRACT_DRAFT|FACTS|CONVERGENCE)\b|\b[a-f0-9]{40,64}\b/);
   await page.setViewportSize({width:1024,height:768});
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll(".vn-chat,.vn-panel,.vn-drawer[open],.vn-sidebar")].every(el => !el.clientWidth || el.scrollWidth <= el.clientWidth + 1)), "Compact overflow: " + file);
   await page.setViewportSize({width:1440,height:900});
@@ -156,6 +156,11 @@ async function walkthrough() {
     let connections=0;
     p.on("websocket", ws => { if (ws.url().includes("/api/v30/")) connections++; });
     await p.goto(invite ?? target);
+    if (!invite) {
+      await visible(p.getByRole("heading",{name:"你想在哪里和团队协作？"}));
+      await shot(p,"08-onboarding-choice");
+      await p.getByRole("button",{name:/不用飞书，直接网页/}).click();
+    }
     const form=p.locator("form.vn-enroll");
     await label(form,"你的名字").fill(name);
     assert.equal(await form.locator("select,input[type=checkbox]").count(),0);
@@ -165,6 +170,11 @@ async function walkthrough() {
     assert.deepEqual(enrolled.member.roles,["pm"]);
     space=enrolled.space.id;
     users[role]={p,id:enrolled.member.id,...person};
+    if (!invite) {
+      await mutate(p,btn(p,"复制邀请链接发给队友"),"/invites");
+      await btn(p,"下一步 · 连接 AI 助手").click();
+      await visible(btn(p,"DeepSeek"));
+    }
     const key=label(p,"个人 API Key");
     assert.equal(await key.getAttribute("type"),"password");
     await key.fill(keyFor.get(role));
@@ -172,6 +182,11 @@ async function walkthrough() {
     assert.equal(bound.masked,"••••••••");
     await key.waitFor({state:"hidden"});
     assert.ok(!(await p.content()).includes(keyFor.get(role)));
+    if (!invite) {
+      await btn(p,"下一步 · 开始对话").click();
+      assert.equal(await p.locator(".vn-starters button").count(),3);
+      await btn(p,"我来写第一句话").click();
+    }
     await settings(p,"我的资料与 AI 算力");
     await visible(p.getByPlaceholder("••••••••"));
     assert.equal(await key.inputValue(),"");
@@ -261,9 +276,11 @@ async function walkthrough() {
       for (const u of all.filter(u=>u!==pm)) await label(p,u.name).setChecked(members.includes(u));
       await closeSettings(p);
     }
-    await label(p,"对话消息").fill(goal);
+    const starter=btn(p,goal);
+    const quick=await starter.count();
+    if (!quick) await label(p,"对话消息").fill(goal);
     const [run]=await Promise.all([
-      mutate(p,btn(p,"发送"),"/runs"),
+      mutate(p,quick ? starter : btn(p,"发送"),"/runs"),
       p.waitForResponse(r=>r.request().method()==="POST" && new URL(r.url()).pathname.endsWith("/grill"))
     ]);
     assert.deepEqual([...run.participantMemberIds].sort(),members.map(u=>u.id).sort());
@@ -289,7 +306,7 @@ async function walkthrough() {
     }
     return run;
   }
-  const run=await newRun("统一跨仓会话续期接口与用户反馈",all);
+  const run=await newRun("给登录接口加上刷新令牌，老用户不能掉线",all);
   const detail = () => get("/runs/" + run.id);
   const trees = (await detail()).trees;
   assert.deepEqual([...new Set(trees.flatMap(t => t.nodes.map(n => n.tier)))].sort(), ["DELEGATED", "FLEXIBLE", "HARD", "OPEN_Q"]);
@@ -563,11 +580,59 @@ async function walkthrough() {
   assert.deepEqual(fx.errors, []);
   console.log("  Fake LLM HTTP " + fx.turns.filter(t => t.path === "/v1/chat/completions").length +
     " chat/completions + " + fx.turns.filter(t => t.path === "/v1/responses").length + " responses");
+  await verifyFeishu();
+  async function verifyFeishu() {
+  const fsBot=await fakeFeishu(); cleanup.push(fsBot.close);secrets.push(fsBot.secret);
+  const p=await newPage();await p.goto(target);
+  await p.getByRole("button",{name:/在飞书里用（团队推荐）/}).click();
+  await btn(p,"复制权限清单").click();
+  assert.match(await p.evaluate(()=>navigator.clipboard.readText()),/im:message:send_as_bot/);
+  await btn(p,"下一步 · 选择接入方式").click();
+  assert.ok(await p.getByRole("radio",{name:/长连接模式/}).isChecked());
+  await btn(p,"下一步 · 填入凭证").click();
+  await label(p,"你的名字").fill("飞书管理员");
+  const created=await mutate(p,btn(p,"创建并进入"),"/spaces");
+  const getFS=async(path)=>(await p.request.get(origin+"/api/v30/spaces/"+created.space.id+path)).json();
+  await label(p,"App ID").fill("cli_fe15800000000001");await label(p,"App Secret").fill(fsBot.secret);
+  await expand(p,"自定义飞书服务地址");await label(p,"OpenAPI 基址").fill(fsBot.origin);
+  await mutate(p,btn(p,"测试连接并启用"),"/connect");
+  await visible(p.getByText("已连接 · 共识助手",{exact:true}));
+  await p.getByLabel(/Agent 协商专用群/).selectOption("oc_relay");
+  await p.getByLabel("允许外部飞书 Agent 机器人回帖参战").check();
+  await until(async()=>(await getFS("/feishu/config")).allowExternalAgentReplies,"relay enabled");
+  await shot(p,"09-feishu-wizard");
+  await expand(p,"已有网页身份");
+  const link=await mutate(p,btn(p,"复制我的绑定口令"),"/link");
+  function dm(text){ fsBot.send("im.message.receive_v1",{sender:{sender_type:"user",sender_id:{open_id:"ou_pm"}},
+    message:{message_id:"om_"+crypto.randomUUID(),message_type:"text",chat_type:"p2p",content:JSON.stringify({text})}}); }
+  dm(link.command);
+  await until(()=>fsBot.messages.some(m=>m.content.text?.includes("已绑定")),"linked verified DM");
+  dm("飞书话题测试");
+  const card=await until(()=>fsBot.messages.find(m=>m.recipient==="ou_pm" && m.type==="interactive"),"grill in Feishu");
+  const confirm=card.content.elements.flatMap(e=>e.actions??[]).find(b=>b.value.action==="grill_freeze");
+  const bind=card.content.elements.flatMap(e=>e.elements??[]).find(b=>b.value?.action==="bind_ai").value;
+  fsBot.send("card.action.trigger",{operator:{open_id:"ou_pm"},action:{value:bind,form_value:{key:keyFor.get("pm")}}});
+  await until(()=>!card.content.elements.some(e=>e.name==="form_bind_ai"),"personal AI enabled through Feishu");
+  dm("保持老用户登录");
+  await until(()=>card.content.elements.flatMap(e=>e.actions??[]).some(b=>b.value.revision && b.value.revision!==confirm.value.revision),"continued interview");
+  const value=card.content.elements.flatMap(e=>e.actions??[]).find(b=>b.value.action==="grill_freeze").value;
+  fsBot.send("card.action.trigger",{operator:{open_id:"ou_pm"},action:{value}});
+  const query=await until(()=>fsBot.messages.find(m=>m.root && m.content.text.includes('"kind":"CLARIFY_QUERY"')),"Feishu thread query");
+  const envelope=JSON.parse(query.content.text.match(/\[VG-AGENT (.*)\]$/s)[1]);
+  fsBot.send("im.message.receive_v1",{sender:{sender_type:"app",sender_id:{open_id:"ou_agent"}},message:{
+    chat_type:"group",chat_id:"oc_relay",root_id:query.root,message_type:"text",message_id:"om_external",
+    content:JSON.stringify({text:"[VG-AGENT "+JSON.stringify({...envelope,kind:"QUERY_RESPONSE",inReplyToId:envelope.messageId,body:"已有用户保持登录"})+"]"})}});
+  await until(async()=>(await getFS("/runs/"+value.runId)).messages.some(m=>m.kind==="QUERY_RESPONSE" && m.body==="已有用户保持登录"),"external Feishu agent result");
+  assert.ok(fsBot.messages.every(m=>!m.recipient?.startsWith("ou_") || !JSON.stringify(m.content).includes("[VG-AGENT ")));
+  assert.ok(fsBot.requests.includes("/callback/ws/endpoint"));
+  await mutate(p,btn(p,"断开连接"),"/disconnect");
+  out("两条三步引导、真实 SDK 长连接、群选择、私聊两轮访谈、冻结与外部 Agent 话题回帖");
+  }
   await Promise.all(reads);
   assert.deepEqual(problems, []);
   assert.equal(await mcp.stop(), 0);
   await cp(shots, resolve(project, "../evidence/v30-e2e-screenshots"), { recursive: true });
-  out("Chrome " + browser.version() + "：7 张 1440×900 截图；console.error / pageerror / HTTP 5xx 均为 0");
+  out("Chrome " + browser.version() + "：9 张 1440×900 截图；console.error / pageerror / HTTP 5xx 均为 0");
 }
 
 try {

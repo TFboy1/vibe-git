@@ -1,6 +1,8 @@
 // The v30 store is independent of the legacy host database in PostgreSQL mode.
 const documents = [
   "spaces",
+  "feishu_configs",
+  "feishu_threads",
   "repo_mirrors",
   "documents",
   "git_exports",
@@ -32,6 +34,11 @@ const relations = (
       CREATE INDEX IF NOT EXISTS v30_index_children ON v30_index_files(spaceId,repoId,parent,path);
       CREATE TABLE IF NOT EXISTS v30_index_chunks(spaceId TEXT,kind TEXT,sourceId TEXT,citation TEXT,anchor TEXT,body TEXT,terms TEXT,
         embedding TEXT, externalEmbedding TEXT, part INTEGER, ${postgres ? "rowid BIGSERIAL," : ""} PRIMARY KEY(spaceId,kind,sourceId,citation,part));
+      CREATE TABLE IF NOT EXISTS v30_feishu_events(spaceId TEXT, id TEXT, data TEXT NOT NULL, PRIMARY KEY(spaceId,id));
+      CREATE TABLE IF NOT EXISTS v30_feishu_bindings(spaceId TEXT, appId TEXT, openId TEXT, memberId TEXT NOT NULL,
+        PRIMARY KEY(spaceId,appId,openId), UNIQUE(spaceId,appId,memberId));
+      CREATE TABLE IF NOT EXISTS v30_feishu_cards(spaceId TEXT, target TEXT, appId TEXT NOT NULL, recipient TEXT NOT NULL,
+        messageId TEXT, pending TEXT, PRIMARY KEY(spaceId,target));
       CREATE TABLE IF NOT EXISTS v30_index_models(spaceId TEXT PRIMARY KEY, chunkCount INTEGER, df TEXT);
       CREATE TABLE IF NOT EXISTS v30_access (digest TEXT PRIMARY KEY, spaceId TEXT NOT NULL, memberId TEXT);
       CREATE TABLE IF NOT EXISTS v30_vault(memberId TEXT PRIMARY KEY, wrapped TEXT NOT NULL, ciphertext TEXT NOT NULL);

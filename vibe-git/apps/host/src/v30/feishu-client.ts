@@ -1,0 +1,239 @@
+import { createHash, timingSafeEqual } from "node:crypto";
+import { AESCipher, EventDispatcher, LoggerLevel, WSClient } from "@larksuiteoapi/node-sdk";
+import type { IncomingHttpHeaders } from "node:http";
+import { v30 as V } from "@vibe-git/protocol";
+import { badRequest, forbidden, unavailable } from "../domain/errors.js";
+import type { Vault } from "./vault.js";
+
+export type EventBody = Record<string, any>;
+export type WsFactory = (options: {
+  appId: string;
+  appSecret: string;
+  domain: string;
+  receive: (body: EventBody) => Promise<unknown>;
+  status: (state: V.FeishuBridgeStatus) => void;
+}) => { start(): Promise<void>; close(): void };
+export const officialWs: WsFactory = ({ appId, appSecret, domain, receive, status }) => {
+  if (!/^cli_[0-9a-f]{16}$/i.test(appId)) throw badRequest("长连接 App ID 应为 cli_ 加 16 位十六进制字符");
+  const dispatcher = new EventDispatcher({ loggerLevel: LoggerLevel.error });
+  const handler = (type: string) => (data: EventBody) =>
+    receive({
+      header: { event_type: type, event_id: data.event_id, app_id: appId },
+      event: data
+    });
+  dispatcher.register({
+    "im.message.receive_v1": handler("im.message.receive_v1"),
+    "card.action.trigger": handler("card.action.trigger")
+  });
+  let ready: () => void, fail: (error: Error) => void;
+  const handshake = new Promise<void>((resolve, reject) => {
+    ready = resolve;
+    fail = reject;
+  });
+  const client = new WSClient({
+    appId,
+    appSecret,
+    domain,
+    loggerLevel: LoggerLevel.error,
+    onReady: () => {
+      status("connected");
+      ready();
+    },
+    onError: () => {
+      status("error");
+      fail(unavailable("飞书长连接失败"));
+    },
+    onReconnecting: () => status("connecting"),
+    onReconnected: () => status("connected")
+  });
+  return {
+    async start() {
+      const timer = setTimeout(() => fail(unavailable("飞书长连接握手超时")), 12000);
+      try {
+        await Promise.all([client.start({ eventDispatcher: dispatcher }), handshake]);
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+    close() {
+      client.close({ force: true });
+      fail(unavailable("飞书长连接已关闭"));
+    }
+  };
+};
+
+export const apiOrigin = (url = "https://open.feishu.cn") => {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    throw badRequest("飞书服务地址无效");
+  }
+  if (
+    u.username ||
+    u.password ||
+    u.pathname !== "/" ||
+    u.search ||
+    u.hash ||
+    (u.protocol !== "https:" &&
+      !(u.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(u.hostname)))
+  )
+    throw badRequest("飞书服务需要 HTTPS，本机测试可用 HTTP");
+  return u.origin;
+};
+export const vaultId = (space: string, field: string) => "feishu:" + space + ":" + field;
+const equal = (a: unknown, b: string) =>
+  typeof a === "string" &&
+  timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest());
+export function authenticateEvent(
+  config: V.FeishuBridgeConfig,
+  vault: Vault,
+  raw: Buffer,
+  headers: IncomingHttpHeaders
+) {
+  let data: EventBody;
+  try {
+    data = JSON.parse(raw.toString("utf8"));
+  } catch {
+    throw badRequest("飞书 JSON 无效");
+  }
+  if (!config.hasVerificationToken && !config.hasEncryptKey) throw forbidden("需要飞书回调验证凭据");
+  const key = config.hasEncryptKey && vault.read(vaultId(config.spaceId, "encryptKey"));
+  if (key) {
+    if (typeof data?.encrypt !== "string") throw forbidden("需要加密回调");
+    try {
+      data = JSON.parse(new AESCipher(key).decrypt(data.encrypt));
+    } catch {
+      throw forbidden("飞书密文无效");
+    }
+    // Feishu's initial encrypted URL challenge can be unsigned.
+    if (data.type !== "url_verification" || headers["x-lark-signature"]) {
+      const timestamp = headers["x-lark-request-timestamp"],
+        nonce = headers["x-lark-request-nonce"];
+      if (
+        typeof timestamp !== "string" ||
+        !/^\d+$/.test(timestamp) ||
+        Math.abs(Date.now() / 1000 - Number(timestamp)) > 300 ||
+        typeof nonce !== "string" ||
+        !equal(
+          headers["x-lark-signature"],
+          createHash("sha256")
+            .update(timestamp + nonce + key)
+            .update(raw)
+            .digest("hex")
+        )
+      )
+        throw forbidden("飞书签名无效");
+    }
+  }
+  if (
+    config.hasVerificationToken &&
+    !equal(data.header?.token ?? data.token, vault.read(vaultId(config.spaceId, "verificationToken")))
+  )
+    throw forbidden("飞书验证令牌无效");
+  const appId = data.header?.app_id ?? data.app_id;
+  if (appId && appId !== config.appId) throw forbidden("飞书应用不匹配");
+  return data;
+}
+export class FeishuApi {
+  private token?: { value: string; until: number };
+  private loading: Promise<string> | undefined;
+  readonly origin: string;
+  constructor(
+    private config: V.FeishuBridgeConfig,
+    private secret: string
+  ) {
+    this.origin = apiOrigin(config.apiBaseUrl);
+  }
+  private async request(path: string, method: string, body?: unknown, token?: string) {
+    let res: Response, data: EventBody;
+    try {
+      res = await fetch(this.origin + path, {
+        method,
+        redirect: "error",
+        signal: AbortSignal.timeout(10000),
+        headers: { "content-type": "application/json", ...(token ? { Authorization: "Bearer " + token } : {}) },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) })
+      });
+      data = (await res.json()) as EventBody;
+    } catch {
+      throw unavailable("无法读取飞书响应，请检查服务地址和本机网络");
+    }
+    if (!res.ok || data.code !== 0)
+      throw unavailable(
+        "飞书接口调用失败（" + (Number(data.code) || res.status) + "），请核对凭证、权限和应用发布状态"
+      );
+    return data;
+  }
+  private async accessToken() {
+    if (this.token && Date.now() < this.token.until) return this.token.value;
+    this.loading ??= this.request("/open-apis/auth/v3/tenant_access_token/internal", "POST", {
+      app_id: this.config.appId,
+      app_secret: this.secret
+    })
+      .then((data) => {
+        if (typeof data.tenant_access_token !== "string") throw unavailable("飞书未返回访问令牌");
+        this.token = {
+          value: data.tenant_access_token,
+          until: Date.now() + Math.max(1, Number(data.expire) - 60) * 1000
+        };
+        return this.token.value;
+      })
+      .finally(() => {
+        this.loading = undefined;
+      });
+    return this.loading;
+  }
+  async call(path: string, method = "GET", body?: unknown) {
+    return this.request("/open-apis/" + path, method, body, await this.accessToken());
+  }
+  async test() {
+    const bot = (await this.call("bot/v3/info/")).bot;
+    if (!bot?.open_id) throw unavailable("未找到飞书机器人，请检查机器人能力");
+    const chats: V.FeishuChatSummary[] = [];
+    const seen = new Set<string>();
+    let next = "";
+    do {
+      const { data } = await this.call(
+        "im/v1/chats?page_size=100" + (next ? "&page_token=" + encodeURIComponent(next) : "")
+      );
+      for (const c of data.items ?? [])
+        chats.push({
+          chatId: c.chat_id,
+          name: c.name || c.chat_id,
+          ...(c.description ? { description: c.description } : {})
+        });
+      next = data.has_more ? data.page_token : "";
+      if (next && seen.has(next)) throw unavailable("飞书群列表分页异常");
+      seen.add(next);
+    } while (next);
+    return { botOpenId: String(bot.open_id), botName: String(bot.app_name || bot.name || "协作机器人"), chats };
+  }
+  async send(
+    id: string,
+    target: "open_id" | "chat_id",
+    type: "interactive" | "text",
+    content: object,
+    uuid?: string
+  ) {
+    const { data } = await this.call("im/v1/messages?receive_id_type=" + target, "POST", {
+      receive_id: id,
+      msg_type: type,
+      content: JSON.stringify(content),
+      uuid
+    });
+    if (!data?.message_id) throw unavailable("飞书未返回消息 ID");
+    return data as { message_id: string; thread_id?: string };
+  }
+  reply(root: string, text: string, uuid: string) {
+    return this.call("im/v1/messages/" + encodeURIComponent(root) + "/reply", "POST", {
+      msg_type: "text",
+      content: JSON.stringify({ text }),
+      reply_in_thread: true,
+      uuid
+    });
+  }
+  patch(id: string, card: object) {
+    return this.call("im/v1/messages/" + encodeURIComponent(id), "PATCH", { content: JSON.stringify(card) });
+  }
+}

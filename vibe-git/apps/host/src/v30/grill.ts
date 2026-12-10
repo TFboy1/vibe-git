@@ -15,6 +15,10 @@ export function history(repo: Repository, run: V.Run, member: V.Member): Exchang
   const row = repo.db.prepare("SELECT data FROM v30_interviews WHERE runId=? AND memberId=?").get(run.id, member.id);
   return row ? JSON.parse(String(row.data)) : [];
 }
+export function saveHistory(repo: Repository, run: V.Run, member: V.Member, exchanges: Exchange[]) {
+  repo.db.prepare("INSERT INTO v30_interviews VALUES(?,?,?) ON CONFLICT(runId,memberId) DO UPDATE SET data=excluded.data")
+    .run(run.id, member.id, JSON.stringify(exchanges));
+}
 export function context(repo: Repository, run: V.Run, member: V.Member) {
   const clauses = repo
     .list("clauses", run.spaceId)
@@ -97,9 +101,7 @@ export async function interview(
       history(repo, run, member).length !== facts.exchanges.length
     )
       throw invalidState("访谈已变化，请刷新后继续");
-    repo.db
-      .prepare("INSERT INTO v30_interviews VALUES(?,?,?) ON CONFLICT(runId,memberId) DO UPDATE SET data=excluded.data")
-      .run(run.id, member.id, JSON.stringify([...facts.exchanges, exchange]));
+    saveHistory(repo, run, member, [...facts.exchanges, exchange]);
     return exchange;
   });
 }

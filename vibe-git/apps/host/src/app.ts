@@ -28,6 +28,7 @@ export interface BuildAppOptions {
   cloudflareManager?: CloudflareManager;
   backupDatabase?: boolean;
   v30Im?: import("./v30/im-gateway.js").ImOptions;
+  v30FeishuWsFactory?: import("./v30/feishu-client.js").WsFactory;
   v30Transport?: typeof fetch;
   v30Embedding?: import("./v30/index-engine.js").EmbeddingAdapter;
 }
@@ -99,7 +100,7 @@ export async function buildApp(options: BuildAppOptions = {}) {
   app.addHook("onClose",async()=>storage.close());
   try {
     await app.register(async scope => registerV30(scope, new V30Repository(storage.db,dataDir,storage.kind),
-      dataDir, options.v30Transport, options.v30Embedding, options.v30Im, db), { prefix: "/api/v30" });
+      dataDir, options.v30Transport, options.v30Embedding, options.v30Im, db, options.v30FeishuWsFactory), { prefix: "/api/v30" });
   } catch(error) {await app.close();throw error}
   await app.register(async scope => registerV20Routes(scope, service, cloudflareManager));
   if (options.staticDir) await registerStatic(app, options.staticDir);

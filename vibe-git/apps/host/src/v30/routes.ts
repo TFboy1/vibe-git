@@ -1,4 +1,7 @@
 import { ImGateway, type ImOptions } from "./im-gateway.js";
+import { FeishuBridge } from "./feishu-bridge.js";
+import type { WsFactory } from "./feishu-client.js";
+import { feishuRoutes } from "./feishu-routes.js";
 import { governanceRoutes } from "./governance-routes.js";
 import { authorize, policy, updatePolicy } from "./rbac.js";
 import type { DatabaseSync } from "node:sqlite";
@@ -32,7 +35,7 @@ import { freeze, sign, specView } from "./spec.js";
 const spacePath = "/spaces/:spaceId",
   runPath = spacePath + "/runs/:runId",
   cardPath = runPath + "/cards/:cardId";
-const defaultSoftTimeoutSec = 15 * 60;
+import { createRun, runInput } from "./create-run.js";
 const profile = V.MemberProfile;
 const sessionName = (id: string) => "vg30_" + id;
 const cookies = (request: FastifyRequest) =>
@@ -54,7 +57,8 @@ export async function routes(
   transport?: Transport,
   embedding?: EmbeddingAdapter,
   imOptions?: ImOptions,
-  legacyDb?: DatabaseSync
+  legacyDb?: DatabaseSync,
+  wsFactory?: WsFactory
 ) {
   const vault = new Vault(repo, dir),
     gateway = new ImGateway(repo,vault,imOptions),
@@ -63,8 +67,10 @@ export async function routes(
     exporter = new GitExporter(repo),
     adapter = new ApiKeyAdapter(repo, vault, transport, index),
     engine = new Negotiator(repo, adapter);
+  const feishu = new FeishuBridge(repo, vault, engine, exporter, wsFactory);
   app.decorate("imGateway",gateway);
   app.addHook("onClose", async () => {
+    await feishu.close();
     await engine.close();
     await mirrors.close();
     await gateway.close();
@@ -88,6 +94,7 @@ export async function routes(
     authorize(repo, member, q.method, q.routeOptions.url ?? "", q.body);
     return member;
   };
+  await feishuRoutes(app, feishu, me);
   governanceRoutes(app, repo, legacyDb, gateway, me, token);
   const mirrorPath = spacePath + "/mirrors/:repoId";
   app.get<Path>(spacePath + "/mirrors", async (q) => repo.list("repo_mirrors", me(q).spaceId));
@@ -245,6 +252,7 @@ export async function routes(
       space: repo.get("spaces", "", s),
       member: m,
       canEditRoles: !permissions.rbacEnabled || permissions.roles[m.id] === "space_admin",
+      canManageFeishu: permissions.roles[m.id] === "space_admin",
       ownershipReviews: ownershipInbox(repo, m),
       members: repo.list("members", s),
       runs: repo.list("runs", s),
@@ -308,53 +316,13 @@ export async function routes(
     }
   );
   app.post<Path>(spacePath + "/runs", async (q) => {
-    const member = me(q),
-      s = member.spaceId,
-      b = check(
-        V.object({
-          title: V.str,
-          objective: V.str,
-          participantMemberIds: V.ids,
-          parentRunId: T.Optional(V.str),
-          dependsOnRunIds: T.Optional(V.ids),
-          negotiationConfig: T.Intersect([
-            T.Partial(V.NegotiationConfig),
-            T.Object({ tokenBudget: V.NegotiationConfig.properties.tokenBudget })
-          ])
-        }),
-        q.body
-      );
-    if (
-      b.negotiationConfig.hardOfflineTimeoutSec !== undefined &&
-      b.negotiationConfig.hardOfflineTimeoutSec <= (b.negotiationConfig.softOfflineTimeoutSec ?? defaultSoftTimeoutSec)
-    )
-      throw badRequest("硬超时必须晚于软超时");
-    for (const id of b.participantMemberIds) repo.get("members", s, id);
-    for (const id of [...(b.dependsOnRunIds ?? []), ...(b.parentRunId ? [b.parentRunId] : [])]) repo.get("runs", s, id);
-    const run: V.Run = {
-      ...b,
-      id: uid(),
-      spaceId: s,
-      sponsorMemberId: member.id,
-      participantMemberIds: [...new Set([member.id, ...b.participantMemberIds])],
-      dependsOnRunIds: b.dependsOnRunIds ?? [],
-      status: "GRILLING",
-      negotiationConfig: { maxRounds: 3, timeBudgetMs: 300000, softOfflineTimeoutSec: defaultSoftTimeoutSec, ...b.negotiationConfig },
-      budget: { usedTokens: 0, warned: false },
-      rounds: [],
-      currentRound: 0,
-      specSnapshotRevision: 0,
-      createdAt: now()
-    };
-    return repo.atomic(() => {
-      repo.put("runs", s, run.id, run);
-      repo.event(s, run.id, "run.created", run.id);
-      return run;
-    });
+    const member = me(q);
+    return createRun(repo, member, check(runInput, q.body));
   });
   app.get<Path>(runPath, async (q) => {
     const { member, run } = session(q);
-    const tasks = repo.list("tasks", run.id);
+    const tasks = repo.list("tasks", run.id), config = feishu.config(run.spaceId);
+    const thread = run.status === "NEGOTIATING" && config.status === "connected" && config.agentRelayEnabled ? repo.find("feishu_threads",run.spaceId,run.id) : undefined;
     return {
       run,
       jobs: repo.list("dispatch_jobs", run.id).map(({ id, targetMemberId, billingMemberId, status, updatedAt }) => ({
@@ -365,6 +333,7 @@ export async function routes(
         updatedAt
       })),
       tasks,
+      feishuThread: thread && thread.chatId === config.agentRelayChatId ? thread : undefined,
       confirmableTaskIds: tasks.filter(t => t.assigneeMemberId === member.id && !completionIssue(repo, t, t.completionEvidence?.headSha)).map(t => t.id),
       signals: repo.list("task_signals", run.id),
       centralFacts: index.semantic(run.spaceId, { query: run.objective.slice(0, 4096), limit: 8 }),

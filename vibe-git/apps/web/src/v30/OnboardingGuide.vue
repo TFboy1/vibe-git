@@ -1,0 +1,134 @@
+<script setup lang="ts">
+import { ref } from "vue";
+import Icon from "../components/Icon.vue";
+import AiConnection from "./AiConnection.vue";
+import FeishuWizard from "./FeishuWizard.vue";
+import { useVNext } from "./store";
+import { starterPrompts } from "./labels";
+const props = defineProps<{
+  path: "" | "choice" | "web" | "feishu";
+  connected: boolean;
+  copied: boolean;
+  invitation: string;
+}>();
+const emit = defineEmits<{ path: [value: typeof props.path]; invite: []; start: [message: string] }>();
+const s = useVNext(),
+  step = ref(1),
+  feedback = ref("");
+const steps = ["连接队友", "连接 AI 助手", "发第一句话"];
+const cli = "codex mcp add vibe-git -- vibe-git mcp";
+async function copyCli() {
+  try {
+    await navigator.clipboard.writeText(cli);
+    feedback.value = "已复制命令";
+  } catch {
+    feedback.value = cli;
+  }
+}
+</script>
+<template>
+  <template v-if="!path"
+    ><slot name="enroll" />
+    <div class="vn-guide-again">
+      <button @click="emit('path', 'choice')">使用引导 / 飞书接入</button>
+    </div></template
+  >
+  <main v-else class="vn-guide" @keydown.esc="emit('path', '')">
+    <header class="vn-guide-top">
+      <button
+        v-if="path !== 'choice'"
+        @click="
+          step = 1;
+          emit('path', 'choice');
+        "
+      >
+        ← 选择使用方式</button
+      ><span v-else><Icon name="book" :size="17" /> 使用引导</span>
+      <button @click="emit('path', '')">暂时跳过 <Icon name="close" :size="14" /></button>
+    </header>
+    <section v-if="path === 'choice'" class="vn-guide-choice">
+      <div class="vn-guide-intro">
+        <h1>你想在哪里和团队协作？</h1>
+        <p>选一个熟悉的入口，三步开始第一个议题。</p>
+      </div>
+      <div class="vn-paths">
+        <button class="vn-path feishu" @click="emit('path', 'feishu')">
+          <span class="vn-path-icon"><Icon name="send" :size="31" /></span> <strong>在飞书里用（团队推荐）</strong
+          ><span>给机器人发消息，在私聊里确认想法、共签决策，最后一起签收。</span
+          ><b>设置飞书接入 <Icon name="arrow" /></b>
+        </button>
+        <button
+          class="vn-path"
+          @click="
+            step = 1;
+            emit('path', 'web');
+          "
+        >
+          <span class="vn-path-icon"><Icon name="project" :size="31" /></span>
+          <strong>不用飞书，直接网页 / 本地用</strong
+          ><span>用邀请链接连接队友，绑定自己的 AI 助手，在这里开始对话。</span
+          ><b>开始网页协作 <Icon name="arrow" /></b>
+        </button>
+      </div>
+    </section>
+    <FeishuWizard v-else-if="path === 'feishu'" @finish="emit('path', '')"
+      ><template #enroll><slot name="enroll" /></template
+    ></FeishuWizard>
+    <section v-else>
+      <div class="vn-guide-intro"><h1>不用飞书，三步开始协作</h1></div>
+      <nav class="vn-guide-steps" aria-label="网页引导步骤">
+        <button
+          v-for="(title, i) in steps"
+          :aria-current="step === i + 1 ? 'step' : undefined"
+          :disabled="i > 0 && !s.data"
+          @click="step = i + 1"
+        >
+          <i>{{ i + 1 }}</i
+          >{{ title }}
+        </button>
+      </nav>
+      <div class="vn-guide-body">
+        <template v-if="step === 1"
+          ><h2>第 1 步 · 连接队友</h2>
+          <slot v-if="!s.data" name="enroll" />
+          <template v-else
+            ><p>你已加入「{{ s.data.space.name }}」。队友打开邀请链接，填个名字就能进，零安装。</p>
+            <button @click="emit('invite')">
+              <Icon name="copy" />{{ copied ? "邀请链接已复制" : "复制邀请链接发给队友" }}
+            </button>
+            <input v-if="invitation" aria-label="邀请链接" readonly :value="invitation" />
+            <footer><button class="primary" @click="step = 2">下一步 · 连接 AI 助手</button></footer></template
+          ></template
+        >
+        <template v-else-if="step === 2"
+          ><h2>第 2 步 · 连接 AI 助手（1 分钟）</h2>
+          <AiConnection v-if="!connected" />
+          <p v-else class="vn-connected">你的助手已连接</p>
+          <details>
+            <summary>研发可选：一键复制本机 Codex / MCP 命令</summary>
+            <p>先在「更多与设置」生成个人 CLI 凭证，完成本机登录后运行</p>
+            <code>{{ cli }}</code> <button @click="copyCli">复制命令</button
+            ><small role="status">{{ feedback }}</small>
+          </details>
+          <footer>
+            <button class="primary" :disabled="!connected" @click="step = 3">下一步 · 开始对话</button>
+          </footer></template
+        >
+        <template v-else
+          ><h2>第 3 步 · 发第一句话开始</h2>
+          <p>选一个例子，助手会帮你把要求和验收条件聊清楚。</p>
+          <div class="vn-starters">
+            <button
+              v-for="prompt in starterPrompts"
+              :disabled="!connected || s.busy"
+              @click="emit('start', prompt)"
+            >
+              {{ prompt }} <Icon name="arrow" />
+            </button>
+          </div>
+          <footer><button @click="emit('path', '')">我来写第一句话</button></footer></template
+        >
+      </div>
+    </section>
+  </main>
+</template>

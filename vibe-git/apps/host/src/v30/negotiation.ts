@@ -7,7 +7,7 @@ import { Dispatcher, WaitingForRunner } from "./dispatcher.js";
 import { checkBoundaries } from "./guardrails.js";
 import { escalate } from "./decisions.js";
 import { now, uid, type Repository } from "./repository.js";
-import { checkEvidence, grillAnchor, keyOf, origins, statements, type Origin } from "./spec.js";
+import { checkEvidence, checkProxyReply, grillAnchor, keyOf, origins, statements, type Origin } from "./spec.js";
 
 const instruction = V.object({
   kind: V.choice("query", "concede", "challenge"),
@@ -513,12 +513,13 @@ export class Negotiator {
       ask(result.statement);
       return;
     }
-    checkEvidence(this.repo, run, result.anchors);
+    checkProxyReply(this.repo,run,origin,id,a.kind,policy,result);
+    const query = this.repo.find("messages",run.id,jobId+".CLARIFY_QUERY");
+    const replyTo = query ? {inReplyToId:query.id} : {};
     if (result.kind === "propose_override") {
-      if (policy !== "PROPOSED_OVERRIDE" || id !== origin.tree.ownerMemberId)
-        throw invalidState("当前授权不允许提出红线备选");
       record({
         kind: "CHALLENGE",
+        ...replyTo,
         subject,
         body: result.statement,
         fromActor: { type: "member_agent", memberId: id },
@@ -527,19 +528,8 @@ export class Negotiator {
       });
       return;
     }
-    if (
-      result.kind === "concede" &&
-      (a.kind === "query" ||
-        ["ASK_HUMAN", "FACT_ONLY", "PROPOSED_OVERRIDE"].includes(policy) ||
-        origin.node.tier === "HARD")
-    )
-      throw invalidState("禁止越权让步或修改 HARD");
-    if (
-      result.kind === "fact" &&
-      (!result.anchors.length || (origin.node.tier !== "OPEN_Q" && result.statement !== origin.node.statement))
-    )
-      throw invalidState("事实答复不得改写冻结边界");
     record({
+      ...replyTo,
       kind: result.kind === "fact" ? "QUERY_RESPONSE" : "CONCESSION_PROPOSAL",
       fromActor: { type: "member_agent", memberId: id },
       toActors: [{ type: "coordinator" }],

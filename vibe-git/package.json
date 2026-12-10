@@ -51,11 +51,12 @@
     "reset": "node apps/host/scripts/reset.mjs"
   },
   "dependencies": {
-    "@fastify/websocket": "^11.3.8",
-    "@sinclair/typebox": "^0.34.52",
-    "ajv": "^8.20.0",
     "@deepseek-ai/dsh-host-directory-picker-native": "^0.1.0-rc.8",
+    "@fastify/websocket": "^11.3.8",
+    "@larksuiteoapi/node-sdk": "^1.77.0",
+    "@sinclair/typebox": "^0.34.52",
     "@vibe-git/protocol": "^0.1.0",
+    "ajv": "^8.20.0",
     "fastify": "^5.6.0",
     "ws": "^8.23.2"
   },
@@ -63,6 +64,7 @@
     "@types/node": "^24.5.2",
     "concurrently": "^10.0.5",
     "playwright-core": "^1.65.2",
+    "protobufjs": "^7.6.6",
     "typescript": "^5.9.2",
     "vitest": "^3.2.4"
   },

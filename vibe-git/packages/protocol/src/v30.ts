@@ -268,6 +268,28 @@ export const NegotiationMessage = object({
   createdAt: str
 });
 export type NegotiationMessage = Static<typeof NegotiationMessage>;
+export const FeishuConnectionMode = choice("long_connection", "webhook");
+export type FeishuConnectionMode = Static<typeof FeishuConnectionMode>;
+export const FeishuBridgeStatus = choice("disconnected", "connecting", "connected", "error");
+export type FeishuBridgeStatus = Static<typeof FeishuBridgeStatus>;
+export const FeishuBridgeConfig = object({
+  spaceId: str, enabled: T.Boolean(), connectionMode: FeishuConnectionMode, appId: T.String(),
+  hasAppSecret: T.Boolean(), hasVerificationToken: T.Boolean(), hasEncryptKey: T.Boolean(),
+  apiBaseUrl: optional(str), agentRelayEnabled: T.Boolean(), agentRelayChatId: optional(str),
+  allowExternalAgentReplies: T.Boolean(), status: FeishuBridgeStatus,
+  botOpenId: optional(str), botName: optional(str), lastConnectedAt: optional(str), lastError: optional(str)
+});
+export type FeishuBridgeConfig = Static<typeof FeishuBridgeConfig>;
+export const FeishuChatSummary = object({ chatId: str, name: str, description: optional(str) });
+export type FeishuChatSummary = Static<typeof FeishuChatSummary>;
+export const FeishuRunThread = object({ runId: str, spaceId: str, chatId: str, rootMessageId: str, threadId: optional(str), createdAt: str });
+export type FeishuRunThread = Static<typeof FeishuRunThread>;
+export const FeishuRelayEnvelope = object({
+  version: T.Literal(1), runId: str, round: positive,
+  kind: choice("CLARIFY_QUERY", "QUERY_RESPONSE", "CHALLENGE", "CONCESSION_PROPOSAL", "CONTRACT_DRAFT"),
+  messageId: optional(str), inReplyToId: optional(str), memberId: optional(str), subject: str, body: str, anchors: T.Array(FactAnchor)
+});
+export type FeishuRelayEnvelope = Static<typeof FeishuRelayEnvelope>;
 export const CircuitBreaker = choice("NO_PROGRESS", "MAX_ROUNDS", "TOKEN_BUDGET", "TIME_BUDGET");
 export type CircuitBreaker = Static<typeof CircuitBreaker>;
 export const BudgetState = object({

@@ -21,6 +21,17 @@ export const assertAnchor = requireAnchor;
 export function checkEvidence(repo: Repository, run: V.Run, anchors: V.FactAnchor[]) {
   for (const anchor of anchors) requireAnchor(repo, run, anchor);
 }
+export function checkProxyReply(repo: Repository, run: V.Run, origin: Origin, targetMemberId: string,
+  action: string, policy: string, reply: {kind:string;statement:string;anchors:V.FactAnchor[]}) {
+  checkEvidence(repo,run,reply.anchors);
+  if (reply.kind === "propose_override" && (policy !== "PROPOSED_OVERRIDE" || targetMemberId !== origin.tree.ownerMemberId))
+    throw invalidState("当前授权不允许提出红线备选");
+  if (reply.kind === "concede" && (action === "query" || origin.node.tier === "HARD" ||
+      targetMemberId !== origin.tree.ownerMemberId || ["ASK_HUMAN","FACT_ONLY","PROPOSED_OVERRIDE"].includes(policy)))
+    throw invalidState("禁止越权让步或修改 HARD");
+  if (reply.kind === "fact" && (!reply.anchors.length || (origin.node.tier !== "OPEN_Q" && reply.statement !== origin.node.statement)))
+    throw invalidState("事实答复不得改写冻结边界");
+}
 export function statements(repo: Repository, run: V.Run) {
   const messages = repo.list("messages", run.id).reverse();
   return origins(repo, run).map((origin) => {

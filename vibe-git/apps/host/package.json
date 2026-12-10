@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@fastify/websocket": "^11.3.8",
+    "@larksuiteoapi/node-sdk": "^1.77.0",
     "@sinclair/typebox": "^0.34.52",
     "@vibe-git/protocol": "0.1.0",
     "ajv": "^8.20.0",

@@ -20,6 +20,7 @@ async function api<T>(path: string, method: Verb = "GET", body?: unknown, bearer
 }
 export interface SpaceData {
   canEditRoles: boolean;
+  canManageFeishu: boolean;
   ownershipReviews: { runId: string; taskId: string; title: string; headSha: string; paths: string[] }[];
   space: V.Space;
   member: V.Member;
@@ -41,6 +42,7 @@ export interface Exchange {
   input: string;
 }
 export interface RunData {
+  feishuThread?: V.FeishuRunThread;
   confirmableTaskIds: string[];
   jobs: Pick<V.NegotiationDispatchJob, "id" | "targetMemberId" | "billingMemberId" | "status" | "updatedAt">[];
   tasks: V.WorkstreamTask[];

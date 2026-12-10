@@ -120,6 +120,8 @@ watch(
     <header class="vn-topic-head">
       <div class="vn-eyebrow"><i class="vn-dot"></i>{{ statuses[run.status] }}</div>
       <h2>{{ run.title }}</h2>
+      <a v-if="s.detail?.feishuThread" class="vn-connected" target="_blank" rel="noopener noreferrer"
+        :href="'https://applink.feishu.cn/client/chat/open?openChatId='+encodeURIComponent(s.detail.feishuThread.chatId)+'&messageId='+encodeURIComponent(s.detail.feishuThread.rootMessageId)">飞书话题同步中 ↗</a>
       <p v-if="run.objective !== run.title">{{ run.objective }}</p>
       <ol class="vn-steps" aria-label="议题进度">
         <li

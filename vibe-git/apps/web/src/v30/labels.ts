@@ -1,4 +1,5 @@
 import type { v30 as V } from "@vibe-git/protocol";
+export const starterPrompts = ["给登录接口加上刷新令牌，老用户不能掉线","梳理新版埋点方案，对齐前后端字段","设计扫码登录流程，明确交互与安全边界"];
 
 export const roles = {
   pm: "产品",

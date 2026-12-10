@@ -1,6 +1,20 @@
 # vNext 对话工作区端到端验证
 
-2026-12-10 在 Windows 本机验证，分支为 `TFboy1/vnext-dev`，改版前的提交为 `cb045b4`。环境使用 Node 24.21.0、npm 11.19.0、Git 2.55.0.windows.5 和系统 Chrome 158.0.8127.108。
+2026-12-10 在 Windows 本机验证，飞书接入基于 `TFboy1/vnext-dev` 的聊天工作区提交 `3f28a3a`。环境使用 Node 24.21.0、npm 11.19.0、Git 2.55.0.windows.5 和系统 Chrome 158.0.8127.108。
+
+## 从飞书或网页开始
+
+首次进入 `/vnext` 可选择「在飞书里用」或「不用飞书，直接网页 / 本地用」。侧栏和设置都能重新打开引导。邀请链接直接进入入组表单，待办链接直接打开对应身份验证。
+
+| 路径 | 本机验证内容 |
+| --- | --- |
+| 飞书长连接 | Chrome 在新空间完成三步引导，复制权限清单，启动官方 Node SDK。SDK 从本机 Fake Feishu 发现 WebSocket 地址并接收二进制消息及卡片回调。向导显示机器人名称、已加入的群，以及协商专用群和外部回帖设置。 |
+| HTTP 回调 | 全局和空间级事件、卡片 URL 均经过 Host。测试覆盖明文令牌、AES-256-CBC 解密、原始字节签名、时间窗口、URL 挑战、并发重复投递和断开后的拒绝。三个飞书凭证分别经 Vault 加密。测试库和 API 响应中均无凭证明文。 |
+| 飞书中的成员协作 | 新成员按已验证的 open_id 入组，私聊继续访谈，可调整边界并确认。未连接 AI 时按成员原话整理。成员可在私聊表单连接个人 OpenAI 助手，也可在首次私聊时用一次性口令关联已有网页身份。后端测试覆盖定向人工答复、预设选项、方案 D、驳回、微对齐、共签、逐字签收和发起人冻结。长规范跨卡片分页，测试逐字拼接核对中文、换行和 emoji，签收按钮出现在最后一页。 |
+| Agent 协商话题 | 每个启用转发的 Run 在所选群内建立一个根消息。Chrome 场景验证外部 Agent 的真实 SDK 事件完成一个待答作业。Host 另外通过本机 OpenAPI 返回话题历史，在没有回调时完成待答作业。错误话题、机器人自回声、无效锚点和改写 HARD 的回复均无法推进协商。Agent 消息只出现在专用话题。 |
+| 网页 / 本地 | 创建空间、复制邀请、选供应商、绑定个人 AI、点击示例消息，均通过真实 Host 完成。原有四成员协商和执行流程继续覆盖网页、Git、MCP 和本机 Runner。 |
+
+外部助手在对应话题回复文本时，沿用提问的 `[VG-AGENT {...}]` 结构，把提问的 `messageId` 作为 `inReplyToId`，保留 `runId`、`round`、`memberId` 和 `subject`，提交本次回复的 `kind`、`body` 和 `anchors`。Host 根据当前待答作业和真实发送方重新校验。飞书可能过滤机器人发出的群消息，启用外部回帖后，Host 在有待答作业期间还会读取该话题的历史回复。真实租户需让应用具有对应群聊的读取权限。[飞书消息 FAQ](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/guide/faq) · [话题历史接口](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/message/list)
 
 ## 进入空间到完成交付
 
@@ -13,7 +27,7 @@
 | 在 `vibe-git/` 下执行 | 结果 |
 | --- | --- |
 | `npm run typecheck` | 协议、Host、CLI、Vue 均通过 |
-| `npm run test` | Host 142 项、CLI 68 项、Web 6 项，共 216 项通过 |
+| `npm run test` | Host 148 项、CLI 68 项、Web 6 项，共 222 项通过，包含 6 项飞书桥接测试 |
 | `npm run build` | 协议、Host、CLI、Web 生产构建通过 |
 | `npm run e2e:vnext` | 完整浏览器、Git、MCP、Runner 流程通过，浏览器控制台错误、页面异常、HTTP 5xx 均为 0 |
 
@@ -33,9 +47,9 @@
 | 验收与后续发现 | 构建版 MCP 读取真实工作树。修改越界的 README 后任务阻塞，当事人无法自行批准或完成。撤销越界修改、改为交付指定文件后，验证命令以 0 退出。网页显示可核对的短 SHA、文件和退出码。勾选关联任务记录新发现后，Host 收到有效条款版本锚点。网页和 MCP 的两条后续发现归入同一后续草案，当前议题继续执行。 |
 | 并发与算力隔离 | 本机 CLI Runner 注册、执行本人的计费作业、正常释放会话。跨成员领取收到 HTTP 403。第二项议题因路径重叠而阻塞，一键声明等待上游。第一项任务确认完成后，第二项议题自动冻结并导出。 |
 
-## 七张浏览器截图
+## 九张浏览器截图
 
-截图均为 1440 × 900 的真实浏览器视口。逐张检查了聊天消息、操作按钮、签收对照、验收证据与治理表格。脚本同时在 1024 × 768 检查页面、侧栏、卡片和抽屉的横向溢出，并检查对话区的已知协议枚举和长哈希。
+截图均来自 1440 × 900 的真实浏览器视口。脚本核对 PNG 尺寸，并在 1024 × 768 下检查页面、侧栏、卡片和抽屉的横向溢出。
 
 1. [从首条消息到边界确认](v30-e2e-screenshots/01-space-members.png)
 2. [设置抽屉中的双仓、PRD 与索引](v30-e2e-screenshots/02-knowledge-mirrors.png)
@@ -44,6 +58,8 @@
 5. [签收原文、个人让步和接口依赖](v30-e2e-screenshots/05-zero-translation-spec.png)
 6. [真实 Git 验收证据与完成按钮](v30-e2e-screenshots/06-execution-guardrails.png)
 7. [双栏治理、用量与私聊投递](v30-e2e-screenshots/07-governance-im.png)
+8. [飞书与网页的引导入口](v30-e2e-screenshots/08-onboarding-choice.png)
+9. [已连接的飞书向导与 Agent 协商群](v30-e2e-screenshots/09-feishu-wizard.png)
 
 ## 复现范围
 

@@ -5,6 +5,8 @@ import Icon from "../components/Icon.vue";
 import { useVNext } from "./store";
 import { backends, kinds, modes, cardNeedsMe, roles, shortSha, statuses, anchorLabel } from "./labels";
 import AiConnection from "./AiConnection.vue";
+import OnboardingGuide from "./OnboardingGuide.vue";
+import { starterPrompts } from "./labels";
 import ChatComposer from "./ChatComposer.vue";
 import MemberSettings from "./MemberSettings.vue";
 import GovernancePanel from "./GovernancePanel.vue";
@@ -14,6 +16,12 @@ import "./vnext.css";
 const s = useVNext(),
   initialInvite = new URLSearchParams(location.hash.slice(1));
 const fromInvite = ref(initialInvite.has("space") && initialInvite.has("invite"));
+const directEntry = fromInvite.value || new URLSearchParams(location.search).has("ticket");
+const guide = ref<""|"choice"|"feishu"|"web">(!directEntry && !localStorage.getItem("vn-guide-seen") ? "choice" : "");
+function guidePath(path:typeof guide.value) {
+  guide.value=path;settings.value?.close();settingsOpen.value=false;
+  if (!path) localStorage.setItem("vn-guide-seen","1");
+}
 const setup = ref(fromInvite.value),
   joining = ref(fromInvite.value),
   name = ref(""),
@@ -212,7 +220,9 @@ const runName = (id: string) => s.data?.runs.find((r) => r.id === id)?.title ?? 
       <label>本人空间 API 凭证<input required type="password" autocomplete="off" v-model="credential" /></label
       ><button class="primary">打开待办</button>
     </form>
-    <form v-else-if="setup || !s.data" class="vn-panel vn-enroll" @submit.prevent="s.act(enroll)">
+    <OnboardingGuide v-else-if="guide || setup || !s.data" :path="guide" :connected="connected" :copied="copied" :invitation="invitation"
+      @path="guidePath" @invite="s.act(copyInvite)" @start="text=>{guidePath('');s.act(()=>start(text))}">
+      <template #enroll><form class="vn-panel vn-enroll" @submit.prevent="s.act(enroll)">
       <div class="vn-mark"><Icon name="people" :size="24" /></div>
       <h1>{{ joining ? "加入协作空间" : "创建协作空间" }}</h1>
       <p>和队友在同一个空间里，把需求聊清楚。</p>
@@ -227,7 +237,7 @@ const runName = (id: string) => s.data?.runs.find((r) => r.id === id)?.title ?? 
       <label v-if="!joining">团队或项目名（选填）<input v-model.trim="spaceName" placeholder="我的协作空间" /></label>
       <button class="primary" :disabled="s.busy">{{ joining ? "加入" : "创建并进入" }}</button>
       <button v-if="s.data" type="button" @click="setup = false">返回对话</button>
-    </form>
+    </form></template></OnboardingGuide>
     <div v-else class="vn-layout">
       <aside class="vn-sidebar">
         <div class="vn-space">
@@ -282,6 +292,7 @@ const runName = (id: string) => s.data?.runs.find((r) => r.id === id)?.title ?? 
             @focus="($event.target as HTMLInputElement).select()"
           />
         </section>
+        <button class="vn-settings-btn" @click="guidePath('choice')"><Icon name="book" />使用引导 / 飞书接入</button>
         <button class="vn-settings-btn" @click="openSettings"><Icon name="settings" />更多与设置</button>
       </aside>
       <section class="vn-chat" aria-label="协作对话">
@@ -368,6 +379,7 @@ const runName = (id: string) => s.data?.runs.find((r) => r.id === id)?.title ?? 
             <h1>想和团队对齐什么？</h1>
             <p>发一句话开启议题。我会整理你的要求，再和队友的助手核对。</p>
           </div>
+          <div class="vn-starters"><button v-for="prompt in starterPrompts" :disabled="!connected || s.busy" @click="s.act(()=>start(prompt))">{{prompt}}</button></div>
           <ChatComposer
             :send="start"
             :disabled="!connected"
@@ -387,6 +399,7 @@ const runName = (id: string) => s.data?.runs.find((r) => r.id === id)?.title ?? 
             <h2 id="vn-settings-title">更多与设置</h2>
             <button aria-label="关闭设置" @click="settings?.close()"><Icon name="close" /></button>
           </header>
+          <button @click="guidePath('choice')">使用引导 / 飞书接入</button>
           <nav class="vn-segment" aria-label="设置分类">
             <button v-for="(name, id) in settingsSections" :aria-pressed="section === id" @click="section = id">
               {{ name }}

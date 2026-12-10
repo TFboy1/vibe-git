@@ -3,6 +3,8 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { WebSocketServer } from "ws";
+import protobuf from "protobufjs";
 import { join } from "node:path";
 import { text } from "node:stream/consumers";
 
@@ -66,6 +68,10 @@ function boundaries(role, second, anchors) {
 function plan(data, anchors, second) {
   const result = { actions: [], contracts: [], tasks: [] };
   const owner = role => data.members.find(m => m.roles.includes(role)).id;
+  if (data.objective === "飞书话题测试") {
+    if (data.phase==="FACTS") result.actions.push({kind:"query",grillTreeId:data.trees[0].id,nodeId:"SCOPE",targetMemberId:owner("pm"),question:"请核对已冻结的登录要求",anchors:[]});
+    return result;
+  }
   if (data.objective === "确认发布窗口") {
     if (data.phase === "FACTS") result.actions.push({
       kind: "challenge", grillTreeId: data.trees[0].id, nodeId: "SCOPE", targetMemberId: owner("pm"),
@@ -97,6 +103,53 @@ export async function listen(handler) {
     close: () => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }) };
 }
 
+// pbbp2 data frames consumed by the official Feishu SDK.
+const frame = protobuf.parse(`syntax="proto2"; message Header {required string key=1;required string value=2;}
+  message Frame {required uint32 seq=1;required uint32 log=2;required int32 service=3;required int32 method=4;
+  repeated Header headers=5;optional bytes payload=8;}`).root.lookupType("Frame");
+export async function fakeFeishu() {
+  const messages = [], requests = [], historyMessages = [], secret = "fake-"+randomUUID(), token = randomUUID();
+  const socket = new WebSocketServer({noServer:true});
+  const server = createServer(async (req,res) => {
+    const url = new URL(req.url,"http://localhost"), raw = await text(req), body = raw ? JSON.parse(raw) : {};
+    requests.push(url.pathname);
+    let result = {code:0};
+    if (url.pathname === "/callback/ws/endpoint") {
+      if (body.AppSecret !== secret) result.code=1;
+      result.data={ URL: "ws://127.0.0.1:"+server.address().port+"/ws?device_id=test&service_id=1",
+        ClientConfig:{PingInterval:30,ReconnectCount:1,ReconnectInterval:1,ReconnectNonce:0} };
+    } else if (url.pathname.endsWith("/tenant_access_token/internal")) {
+      if (body.app_secret !== secret) result.code=1;
+      else Object.assign(result,{tenant_access_token:token,expire:7200});
+    } else if(req.headers.authorization!=="Bearer "+token) result.code=2;
+    else if(url.pathname.endsWith("/bot/v3/info/")) result.bot={open_id:"ou_host",app_name:"共识助手"};
+    else if(url.pathname.endsWith("/chats")) result.data=url.searchParams.get("page_token")==="next"
+      ? {has_more:false,items:[{chat_id:"oc_project",name:"项目讨论群"}]}
+      : {has_more:true,page_token:"next",items:[{chat_id:"oc_relay",name:"Agent 协商专用群",description:"团队机器人话题"}]};
+    else if(url.pathname.includes("/contact/v3/users/")) result.data={user:{name:"飞书队友"}};
+    else if(req.method==="GET") result.data={items:historyMessages};
+    else if(req.method==="PATCH") {
+      const msg=messages.find(m=>m.id===url.pathname.split("/").pop());
+      if(msg) msg.content=JSON.parse(body.content); else result.code=3;
+    } else {
+      const msg={id:"om_"+randomUUID(),root:url.pathname.endsWith("/reply")?url.pathname.split("/").at(-2):null,
+        recipient:body.receive_id,type:body.msg_type,content:JSON.parse(body.content)};
+      messages.push(msg);
+      result.data={message_id:msg.id,...(msg.root || msg.recipient==="oc_relay"?{thread_id:"omt_"+(msg.root??msg.id)}:{})};
+    }
+    res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify(result));
+  });
+  server.on("upgrade",(req,conn,head)=>socket.handleUpgrade(req,conn,head,ws=>socket.emit("connection",ws,req)));
+  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+  function send(type,event,id=randomUUID()) {
+    assert.equal(socket.clients.size,1,"official SDK WebSocket connected");
+    const body={schema:"2.0",header:{event_type:type,event_id:id,app_id:"cli_fe15800000000001"},event};
+    const headers=Object.entries({type:"event",message_id:id,sum:"1",seq:"0"}).map(([key,value])=>({key,value}));
+    [...socket.clients][0].send(frame.encode({seq:1,log:1,service:1,method:1,headers,payload:Buffer.from(JSON.stringify(body))}).finish());
+  }
+  return {origin:"http://127.0.0.1:"+server.address().port,secret,requests,messages,historyMessages,send,
+    close: async()=>{for(const ws of socket.clients) ws.terminate();socket.close();await new Promise(resolve=>{server.close(resolve);server.closeAllConnections();});}};
+}
 export async function fixtureServers(anchors, cleanup) {
   const turns = [], deliveries = [], errors = [];
   const proxyReached = Promise.withResolvers(), continueProxy = Promise.withResolvers();
@@ -124,7 +177,7 @@ export async function fixtureServers(anchors, cleanup) {
     let role, bill, result;
     if (data.roles) {
       role = "local_grill"; bill = data.roles[0];
-      result = { question: "请确认验收条件与以下基线证据。", nodes: boundaries(bill, second, anchors) };
+      result = { question: "请确认验收条件与以下基线证据。", nodes: data.objective==="飞书话题测试" ? boundaries(bill,false,[]).slice(0,1) : boundaries(bill, second, anchors) };
     } else if (data.phase) {
       role = "coordinator"; bill = "pm"; result = plan(data, anchors, second);
     } else if (data.origin) {

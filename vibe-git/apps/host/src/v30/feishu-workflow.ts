@@ -1,0 +1,523 @@
+import { v30 as V } from "@vibe-git/protocol";
+import { badRequest, forbidden, invalidState } from "../domain/errors.js";
+import { createRun } from "./create-run.js";
+import { decide, proposeD, requiredVoters } from "./decisions.js";
+import { freezeTree, history, interview, saveHistory } from "./grill.js";
+import { humanReply, type Negotiator } from "./negotiation.js";
+import { check, hash, now, Repository, uid } from "./repository.js";
+import { authorize } from "./rbac.js";
+import { freeze, sign, specView } from "./spec.js";
+import type { GitExporter } from "./git-export.js";
+import type { Vault } from "./vault.js";
+import { askCard, decisionCard, grillCard, notice, signCards } from "./feishu-cards.js";
+import { FeishuApi, type EventBody } from "./feishu-client.js";
+
+const relayKinds = ["CLARIFY_QUERY", "QUERY_RESPONSE", "CHALLENGE", "CONCESSION_PROPOSAL", "CONTRACT_DRAFT"];
+const summaries: Record<string, string> = {
+  CLARIFY_QUERY: "主持人向成员助手提问",
+  QUERY_RESPONSE: "成员助手回复事实",
+  CHALLENGE: "助手提出异议",
+  CONCESSION_PROPOSAL: "成员助手提出调整",
+  CONTRACT_DRAFT: "主持人整理接口契约"
+};
+const textOf = (value: unknown) => (typeof value === "string" ? value.trim() : "");
+const fingerprint = (value: unknown) => hash(JSON.stringify(value));
+export class FeishuWorkflow {
+  constructor(
+    readonly repo: Repository,
+    private engine: Negotiator,
+    private vault: Vault,
+    private exporter: GitExporter,
+    private apiFor: (space: string) => FeishuApi
+  ) {}
+  private binding(c: V.FeishuBridgeConfig, open: string) {
+    return this.repo.db
+      .prepare("SELECT memberId FROM v30_feishu_bindings WHERE spaceId=? AND appId=? AND openId=?")
+      .get(c.spaceId, c.appId, open);
+  }
+  private async enroll(c: V.FeishuBridgeConfig, open: string, name?: string) {
+    const found = this.binding(c, open);
+    if (found) return this.repo.get("members", c.spaceId, String(found.memberId));
+    if (!name) {
+      try {
+        name = (
+          await this.apiFor(c.spaceId).call(
+            "contact/v3/users/" + encodeURIComponent(open) + "?user_id_type=open_id"
+          )
+        ).data?.user?.name;
+      } catch {
+        /* Contact visibility is optional. */
+      }
+    }
+    return this.repo.atomic(() => {
+      const existing = this.binding(c, open);
+      if (existing) return this.repo.get("members", c.spaceId, String(existing.memberId));
+      const id = uid(),
+        member = this.repo.put("members", c.spaceId, id, {
+          id,
+          spaceId: c.spaceId,
+          displayName: name || "飞书队友 · " + open.slice(-4),
+          roles: ["pm"],
+          kind: "stakeholder",
+          ownedModuleIds: [],
+          defaultDelegationMode: "tiered",
+          imHandles: { feishu: open },
+          computeBackend: { primary: { kind: "api_key" } }
+        });
+      this.repo.db.prepare("INSERT INTO v30_feishu_bindings VALUES(?,?,?,?)").run(c.spaceId, c.appId, open, id);
+      this.repo.event(c.spaceId, null, "member.joined", id);
+      return member;
+    });
+  }
+  private openId(c: V.FeishuBridgeConfig, id: string) {
+    return this.repo.db
+      .prepare("SELECT openId FROM v30_feishu_bindings WHERE spaceId=? AND appId=? AND memberId=?")
+      .get(c.spaceId, c.appId, id)?.openId as string | undefined;
+  }
+  private sending = new Map<string, Promise<void>>();
+  flushCard(c: V.FeishuBridgeConfig, target: string) {
+    const key = c.spaceId + ":" + target;
+    const active = this.sending.get(key);
+    if (active) return active;
+    const work = (async () => {
+      const db = this.repo.db,
+        api = this.apiFor(c.spaceId);
+      for (;;) {
+        const row = db
+          .prepare("SELECT * FROM v30_feishu_cards WHERE spaceId=? AND target=? AND appId=?")
+          .get(c.spaceId, target, c.appId);
+        if (!row?.pending) return;
+        const current = JSON.parse(String(row.pending));
+        if (row.messageId) await api.patch(String(row.messageId), current);
+        else {
+          const sent = await api.send(
+            String(row.recipient),
+            "open_id",
+            "interactive",
+            current,
+            hash(key).slice(0, 40)
+          );
+          db.prepare("UPDATE v30_feishu_cards SET messageId=? WHERE spaceId=? AND target=?").run(
+            sent.message_id,
+            c.spaceId,
+            target
+          );
+        }
+        db.prepare("UPDATE v30_feishu_cards SET pending=NULL WHERE spaceId=? AND target=? AND pending=?").run(
+          c.spaceId,
+          target,
+          row.pending
+        );
+      }
+    })().finally(() => this.sending.delete(key));
+    this.sending.set(key, work);
+    return work;
+  }
+  async deliver(c: V.FeishuBridgeConfig, id: string, key: string, card: object, requireDelivery = false) {
+    const open = this.openId(c, id);
+    if (!open) return;
+    const target = [c.appId, id, key].join(":");
+    this.repo.db
+      .prepare(
+        "INSERT INTO v30_feishu_cards(spaceId,target,appId,recipient,pending) VALUES(?,?,?,?,?) ON CONFLICT(spaceId,target) DO UPDATE SET pending=excluded.pending"
+      )
+      .run(c.spaceId, target, c.appId, open, JSON.stringify(card));
+    // Retry the delivery independently of the interview, approval or billing operation.
+    const delivery = this.flushCard(c, target);
+    if (requireDelivery) await delivery;
+    else await delivery.catch(() => {});
+  }
+  private async root(c: V.FeishuBridgeConfig, run: V.Run) {
+    if (!c.agentRelayEnabled || !c.agentRelayChatId) return;
+    const existing = this.repo.find("feishu_threads", c.spaceId, run.id);
+    if (existing) return existing.chatId === c.agentRelayChatId ? existing : undefined;
+    const msg = await this.apiFor(c.spaceId).send(
+      c.agentRelayChatId,
+      "chat_id",
+      "text",
+      {
+        text:
+          "Agent 协商话题 · " +
+          run.title +
+          "\n各助手请在本话题内回复。最多 " +
+          run.negotiationConfig.maxRounds +
+          " 轮。外部助手沿用提问中的 VG-AGENT 格式，将 messageId 复制到 inReplyToId，填写回复类型、正文与证据。"
+      },
+      hash(run.id + ":root").slice(0, 40)
+    );
+    const thread = this.repo.put("feishu_threads", c.spaceId, run.id, {
+      spaceId: c.spaceId,
+      runId: run.id,
+      chatId: c.agentRelayChatId,
+      rootMessageId: msg.message_id,
+      ...(msg.thread_id ? { threadId: msg.thread_id } : {}),
+      createdAt: now()
+    });
+    this.repo.event(c.spaceId, run.id, "feishu.thread", run.id);
+    return thread;
+  }
+  async workflow(c: V.FeishuBridgeConfig, runId: string, kind: string, id: string) {
+    const run = this.repo.get("runs", c.spaceId, runId);
+    if (kind === "grill.frozen") {
+      if (
+        run.status === "GRILLING" &&
+        run.participantMemberIds.some((id) => this.openId(c, id)) &&
+        run.participantMemberIds.every((id) => this.repo.find("grills", run.id, id))
+      )
+        await this.engine.drive(c.spaceId, run.id, run.sponsorMemberId);
+      return;
+    }
+    if (kind === "negotiation.started") {
+      await this.root(c, run);
+      return;
+    }
+    if (relayKinds.includes(kind)) {
+      const thread = await this.root(c, run);
+      if (!thread) return;
+      const m = this.repo.get("messages", run.id, id);
+      const actor = m.fromActor.memberId ?? m.toActors.find((a) => a.type === "member_agent")?.memberId;
+      const envelope: V.FeishuRelayEnvelope = {
+        version: 1,
+        runId,
+        round: m.round,
+        kind: kind as V.FeishuRelayEnvelope["kind"],
+        messageId: id,
+        ...(actor ? { memberId: actor } : {}),
+        subject: m.subject,
+        body: m.body,
+        anchors: m.anchors
+      };
+      const anchor = m.anchors[0];
+      const boundary =
+        kind === "CLARIFY_QUERY" && anchor?.kind === "grill"
+          ? this.repo
+              .list("grills", runId)
+              .find((t) => t.id === anchor.grillTreeId)
+              ?.nodes.find((n) => n.id === anchor.nodeId)
+          : undefined;
+      const context = boundary ? "\n冻结边界原文 · " + boundary.statement : "";
+      const response = await this.apiFor(c.spaceId).reply(
+        thread.rootMessageId,
+        summaries[kind] +
+          " · 第 " +
+          m.round +
+          " 轮\n" +
+          m.body +
+          context +
+          "\n[VG-AGENT " +
+          JSON.stringify(envelope) +
+          "]",
+        hash(id).slice(0, 40)
+      );
+      if (!thread.threadId && response.data?.thread_id)
+        this.repo.put("feishu_threads", c.spaceId, runId, { ...thread, threadId: response.data.thread_id });
+    } else if (kind === "ASK_HUMAN") {
+      const msg = this.repo.get("messages", run.id, id);
+      const opts =
+        this.repo.list("dispatch_jobs", run.id).find((j) => j.askId === id)?.result?.humanAsk?.suggestedOptions ??
+        [];
+      for (const a of msg.toActors)
+        if (a.memberId) await this.deliver(c, a.memberId, id, askCard(run, a.memberId, msg, opts));
+    } else if (kind.startsWith("card.")) {
+      const card = this.repo.get("cards", runId, id);
+      for (const m of new Set([...requiredVoters(card), card.tieBreakerMemberId]))
+        await this.deliver(c, m, id, decisionCard(card, this.repo.get("members", c.spaceId, m)));
+    } else if (["spec.published", "member.signed", "run.frozen"].includes(kind)) {
+      for (const id of new Set([...V.effectiveSigners(run), run.sponsorMemberId])) {
+        const member = this.repo.get("members", c.spaceId, id);
+        const pages = signCards(run, id, specView(this.repo, run, member));
+        for (const [i, page] of pages.entries()) {
+          const final = i === pages.length - 1;
+          await this.deliver(c, id, "spec:" + run.id + (final ? "" : ":page:" + i), page, !final);
+        }
+      }
+    } else if (kind === "run.created") {
+      for (const id of run.participantMemberIds.filter((id) => id !== run.sponsorMemberId))
+        await this.deliver(
+          c,
+          id,
+          "invite:" + run.id,
+          notice("邀请你参与 · " + run.title, "回复你的想法，即可开始整理边界。")
+        );
+    }
+  }
+  relay(c: V.FeishuBridgeConfig, event: EventBody) {
+    const { sender, message: m } = event;
+    if (
+      !c.agentRelayEnabled ||
+      !c.allowExternalAgentReplies ||
+      !c.agentRelayChatId ||
+      m.chat_id !== c.agentRelayChatId ||
+      [c.botOpenId, c.appId].some((id) => id && Object.values(sender.sender_id ?? {}).includes(id))
+    )
+      return;
+    const thread = this.repo
+      .list("feishu_threads", c.spaceId)
+      .find(
+        (t) =>
+          t.chatId === m.chat_id &&
+          (m.root_id === t.rootMessageId ||
+            m.parent_id === t.rootMessageId ||
+            (t.threadId && t.threadId === m.thread_id))
+      );
+    if (!thread || m.message_type !== "text") return;
+    const raw = JSON.parse(m.content).text;
+    const block = typeof raw === "string" && /\[VG-AGENT\s+(\{[^]*\})\]\s*$/.exec(raw);
+    if (!block) return;
+    const payload = check(V.FeishuRelayEnvelope, JSON.parse(block[1]!));
+    if (payload.runId !== thread.runId) throw forbidden("话题与议题不匹配");
+    if (
+      !["app", "bot"].includes(sender.sender_type) &&
+      this.binding(c, sender.sender_id?.open_id ?? "")?.memberId !== payload.memberId
+    )
+      throw forbidden("成员仅能回复分派给自己的作业");
+    this.engine.dispatcher.completeRelay(this.repo.get("runs", c.spaceId, thread.runId), payload);
+  }
+  async receive(c: V.FeishuBridgeConfig, type: string, event: EventBody) {
+    if (type === "card.action.trigger") return this.action(c, event);
+    const { message: m, sender } = event;
+    if (!m || !sender || m.message_type !== "text") return;
+    if (c.agentRelayChatId && m.chat_id === c.agentRelayChatId && (m.root_id || m.thread_id || m.parent_id)) {
+      this.relay(c, event);
+      return;
+    }
+    const open = textOf(sender.sender_id?.open_id);
+    if (!open || open === c.botOpenId || sender.sender_type !== "user") return;
+    const dm = m.chat_type === "p2p",
+      mention = m.mentions?.find((a: EventBody) => a.id?.open_id === c.botOpenId);
+    if (!dm && !mention) return;
+    const text = textOf(JSON.parse(m.content).text)
+      .replace(mention?.key ?? "\u0000", "")
+      .trim();
+    if (!text) return;
+    if (dm && /^绑定\s+/.test(text)) {
+      this.link(c, open, text.replace(/^绑定\s+/, "").trim());
+      await this.apiFor(c.spaceId).send(open, "open_id", "text", {
+        text: "已绑定你的空间身份。现在可以直接在飞书参与协作。"
+      });
+      return;
+    }
+    const member = await this.enroll(c, open, sender.name);
+    const all = this.repo
+      .list("runs", c.spaceId)
+      .reverse()
+      .filter((r) => r.participantMemberIds.includes(member.id));
+    const asks = all
+      .filter((r) => r.status === "NEGOTIATING")
+      .flatMap((run) => {
+        const msgs = this.repo.list("messages", run.id);
+        return msgs
+          .filter(
+            (m) =>
+              m.kind === "ASK_HUMAN" &&
+              m.toActors.some((a) => a.memberId === member.id) &&
+              !msgs.some((r) => r.inReplyToId === m.id)
+          )
+          .map((msg) => ({ run, msg }));
+      });
+    if (dm && asks.length) {
+      const selected =
+        asks.find(({ msg }) =>
+          this.repo.db
+            .prepare("SELECT 1 FROM v30_feishu_cards WHERE spaceId=? AND target=? AND messageId=?")
+            .get(c.spaceId, [c.appId, member.id, msg.id].join(":"), m.parent_id || "")
+        ) ?? (asks.length === 1 ? asks[0] : undefined);
+      if (selected) {
+        await this.answer(member, selected.run, selected.msg.id, text);
+        await this.deliver(c, member.id, selected.msg.id, notice("已提交回答", text));
+      } else
+        await this.apiFor(c.spaceId).send(open, "open_id", "text", {
+          text: "你有多个待答问题。请引用对应的问题卡片回复，或在卡片上提交答案。"
+        });
+      return;
+    }
+    let run = all.find((r) => r.status === "GRILLING" && !this.repo.find("grills", r.id, member.id));
+    if (!run && all.some((r) => r.status === "GRILLING")) {
+      await this.apiFor(c.spaceId).send(open, "open_id", "text", {
+        text: "你已确认本轮想法。其余参与人确认后，助手会自动开始协商。"
+      });
+      return;
+    }
+    if (!run) {
+      authorize(this.repo, member, "POST", "/runs", {});
+      const participants = this.repo.db
+        .prepare("SELECT memberId FROM v30_feishu_bindings WHERE spaceId=? AND appId=?")
+        .all(c.spaceId, c.appId);
+      run = createRun(this.repo, member, {
+        title: Array.from(text).slice(0, 38).join(""),
+        objective: text,
+        participantMemberIds: participants.map((p) => String(p.memberId)),
+        negotiationConfig: { tokenBudget: 100000 }
+      });
+    }
+    authorize(this.repo, member, "POST", "/grill", {});
+    const before = history(this.repo, run, member);
+    let draft;
+    if (member.computeBackend.primary.credentialVaultRef)
+      draft = await interview(this.repo, this.engine.adapter, run, member, "full", text);
+    else {
+      const nodes = [...(before.at(-1)?.nodes ?? [])];
+      if (nodes.length >= 16) throw invalidState("已整理 16 条边界，请先确认这一组想法");
+      const id = uid();
+      nodes.push({
+        id,
+        parentId: null,
+        domain: member.roles[0]!,
+        statement: text,
+        tier: "FLEXIBLE",
+        supportingAnchors: [],
+        clauseId: id,
+        moduleId: "需求"
+      });
+      draft = {
+        mode: "full" as const,
+        input: text,
+        question: "这条要求怎样才算完成？可以补充验收条件，或直接确认下面的原话。",
+        nodes
+      };
+      saveHistory(this.repo, run, member, [...before, draft]);
+    }
+    await this.deliver(c, member.id, "grill:" + run.id, grillCard(run, member, draft, fingerprint(draft)));
+  }
+  issueLink(member: V.Member) {
+    const code = uid();
+    this.repo.db
+      .prepare("INSERT INTO v30_feishu_events VALUES(?,?,?)")
+      .run(
+        member.spaceId,
+        "link:" + hash(code),
+        JSON.stringify({ memberId: member.id, expires: Date.now() + 600000 })
+      );
+    return { command: "绑定 " + code };
+  }
+  private link(c: V.FeishuBridgeConfig, open: string, code: string) {
+    this.repo.atomic(() => {
+      const key = "link:" + hash(code),
+        row = this.repo.db
+          .prepare("SELECT data FROM v30_feishu_events WHERE spaceId=? AND id=?")
+          .get(c.spaceId, key);
+      const ticket = row && JSON.parse(String(row.data));
+      if (!ticket || ticket.expires < Date.now()) throw forbidden("绑定口令已失效");
+      if (this.binding(c, open) || this.openId(c, ticket.memberId)) throw invalidState("身份已有绑定");
+      const m = this.repo.get("members", c.spaceId, ticket.memberId);
+      this.repo.db.prepare("INSERT INTO v30_feishu_bindings VALUES(?,?,?,?)").run(c.spaceId, c.appId, open, m.id);
+      this.repo.put("members", c.spaceId, m.id, { ...m, imHandles: { ...m.imHandles, feishu: open } });
+      this.repo.db.prepare("DELETE FROM v30_feishu_events WHERE spaceId=? AND id=?").run(c.spaceId, key);
+    });
+  }
+  private async answer(member: V.Member, run: V.Run, id: string, text: string) {
+    authorize(this.repo, member, "POST", "/reply", {});
+    this.repo.atomic(() =>
+      this.engine.dispatcher.humanAnswered(run, humanReply(this.repo, run, member.id, id, text))
+    );
+    await this.engine.drive(run.spaceId, run.id, member.id);
+  }
+  private async action(c: V.FeishuBridgeConfig, event: EventBody) {
+    const v = event.action?.value,
+      fields = event.action?.form_value ?? {},
+      open = textOf(event.operator?.open_id);
+    if (!open || !v || !textOf(v.runId)) throw badRequest("卡片操作缺少成员或议题");
+    const member = await this.enroll(c, open, event.operator.name),
+      run = this.repo.get("runs", c.spaceId, v.runId);
+    if (v.memberId !== member.id || !run.participantMemberIds.includes(member.id))
+      throw forbidden("这张卡片未分派给你");
+    const authPath: Record<string, string> = {
+      grill_freeze: "grill/freeze",
+      tier: "grill",
+      custom: "custom",
+      sign: "signoff",
+      freeze: "freeze",
+      answer: "reply",
+      bind_ai: "me/credential"
+    };
+    authorize(this.repo, member, "POST", "/" + (authPath[v.action] ?? "decision"), v);
+    let card: object;
+    if (v.action === "bind_ai") {
+      if (member.computeBackend.primary.credentialVaultRef || !textOf(fields.key))
+        throw badRequest("成员已连接助手或密钥为空");
+      this.repo.atomic(() => {
+        this.vault.bind(member.id, textOf(fields.key));
+        const spec: V.ComputeBackendSpec = {
+          kind: "api_key",
+          provider: "openai",
+          model: "gpt-4o-mini",
+          credentialVaultRef: member.id
+        };
+        this.repo.put("byok_configs", c.spaceId, member.id, spec);
+        member.computeBackend.primary = spec;
+        this.repo.put("members", c.spaceId, member.id, member);
+      });
+      if (v.cardId) {
+        const decision = this.repo.get("cards", run.id, check(V.str, v.cardId));
+        card = decisionCard(decision, member);
+        await this.deliver(c, member.id, decision.id, card);
+        return { toast: { type: "success", content: "个人助手已连接" }, card: { type: "raw", data: card } };
+      }
+    }
+    if (["grill_freeze", "tier", "bind_ai"].includes(v.action)) {
+      const exchanges = history(this.repo, run, member),
+        draft = exchanges.at(-1);
+      if (
+        !draft ||
+        run.status !== "GRILLING" ||
+        this.repo.find("grills", run.id, member.id) ||
+        fingerprint(draft) !== v.revision
+      )
+        throw invalidState("边界已更新，请使用最新卡片");
+      if (v.action === "tier") {
+        const node = draft.nodes.find((n) => n.id === v.nodeId);
+        if (!node || !member.roles.includes(node.domain) || !["HARD", "FLEXIBLE", "DELEGATED"].includes(v.tier))
+          throw forbidden("无法调整此边界");
+        node.tier = v.tier;
+        saveHistory(this.repo, run, member, exchanges);
+        card = grillCard(run, member, draft, fingerprint(draft));
+      } else if (v.action === "bind_ai") {
+        card = grillCard(run, member, draft, fingerprint(draft));
+      } else {
+        this.repo.atomic(() => freezeTree(this.repo, run, member, draft.nodes, member.defaultDelegationMode, []));
+        card = notice("你的想法已确认", draft.nodes.map((n) => n.statement).join("\n"));
+      }
+      await this.deliver(c, member.id, "grill:" + run.id, card);
+    } else if (v.action === "answer") {
+      await this.answer(member, run, v.askId, check(V.str, fields.answer ?? v.answer));
+      card = notice("已提交回答", "助手会继续核对剩余问题。");
+      await this.deliver(c, member.id, v.askId, card);
+    } else if (v.action === "sign" || v.action === "freeze") {
+      if (v.action === "sign") this.repo.atomic(() => sign(this.repo, run, member, check(V.str, v.specHash)));
+      else {
+        if (v.specHash !== specView(this.repo, run, member).specHash) throw invalidState("规范版本已更新");
+        const result = this.repo.atomic(() => freeze(this.repo, run, member));
+        await this.exporter.afterFreeze(c.spaceId, result, result.status === "FROZEN_EXECUTING");
+      }
+      card = signCards(run, member.id, specView(this.repo, run, member)).at(-1)!;
+    } else {
+      const d = this.repo.get("cards", run.id, check(V.str, v.cardId));
+      if (v.revision !== fingerprint(d)) throw invalidState("决策已更新，请核对最新卡片后重试");
+      const updated =
+        v.action === "custom"
+          ? await proposeD(
+              this.repo,
+              this.engine.adapter,
+              run,
+              d,
+              member.id,
+              check(V.str, fields.statement),
+              check(V.str, fields.rationale)
+            )
+          : this.repo.atomic(() =>
+              decide(
+                this.repo,
+                run,
+                d,
+                member.id,
+                check(V.choice("preset", "agree", "bounce", "confirm_d", "withdraw_d", "micro_sync"), v.action),
+                v.action === "preset" ? v.option : fields.statement,
+                textOf(fields.rationale) ||
+                  (v.action === "preset" ? d.options.find((o) => o.id === v.option)?.tradeOffs : undefined)
+              )
+            );
+      card = decisionCard(updated, member);
+    }
+    return { toast: { type: "success", content: "已记录" }, card: { type: "raw", data: card } };
+  }
+}

@@ -18,6 +18,8 @@ export function check<S extends TSchema>(schema: S, value: unknown): Static<S> {
 }
 const entities = {
   spaces: V.Space,
+  feishu_configs: V.FeishuBridgeConfig,
+  feishu_threads: V.FeishuRunThread,
   im_configs: V.ImWebhookConfig,
   im_deliveries: V.ImDeliveryRecord,
   rbac: V.SpaceRbacPolicy,
@@ -127,10 +129,11 @@ export class Repository {
     return row;
   }
   event(spaceId: string, runId: string | null, kind: string, entityId: string) {
-    this.db
-      .prepare("INSERT INTO v30_events(spaceId,runId,kind,entityId,createdAt) VALUES(?,?,?,?,?)")
-      .run(spaceId, runId, kind, entityId, now());
+    const row = this.db
+      .prepare("INSERT INTO v30_events(spaceId,runId,kind,entityId,createdAt) VALUES(?,?,?,?,?) RETURNING cursor")
+      .get(spaceId, runId, kind, entityId, now());
     this.onWorkflowEvent?.(spaceId,runId,kind,entityId);
+    this.bus.emit("workflow", spaceId, runId, kind, entityId, row!.cursor);
     afterCommit(this.db, () => this.bus.emit(spaceId));
   }
   events(spaceId: string, cursor: number): SpaceEvent[] {

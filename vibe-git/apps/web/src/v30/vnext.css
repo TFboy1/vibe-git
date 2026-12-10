@@ -194,6 +194,35 @@
 .vn-chip:has(:checked) {
   background: var(--vn-tint);
 }
+.vn-guide { max-width: 980px; margin: 0 auto; padding: 28px clamp(18px,5vw,64px) 48px; }
+.vn-guide-top, .vn-guide-top span { display:flex; align-items:center; gap:8px; }
+.vn-guide-top { justify-content:space-between; color:var(--vn-muted); }
+.vn-guide-choice { padding-top:clamp(30px,7vh,82px); }
+.vn-guide-intro { margin:32px 0 26px; }
+.vn-guide-intro h1 { font-size:clamp(26px,3vw,38px); }
+.vn-guide-intro p,.vn-paths span:not(.vn-path-icon) { color:var(--vn-muted); }
+.vn-paths,.vn-credentials { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; }
+.vnext .vn-path { align-items:flex-start; text-align:left; flex-direction:column; padding:28px; gap:16px; font-weight:400; border-radius:16px; }
+.vnext .vn-path.feishu { background:#edf5ef; border-color:#afccba; }
+.vn-path strong { font-size:20px; }
+.vn-path b { display:flex; align-items:center; gap:8px; margin-top:auto; padding-top:18px; color:var(--vn-green); }
+.vn-path-icon { display:grid; place-items:center; width:58px; height:58px; color:#315f4e; background:#deebe2; border-radius:16px; }
+.vn-guide-steps { display:flex; gap:8px; margin:18px 0; flex-wrap:wrap; }
+.vn-guide-steps i { font-style:normal; font-size:12px; border-radius:50%; padding:2px 7px; background:#e5ece7; }
+.vnext .vn-guide-steps [aria-current=step] { background:var(--vn-green); color:white; }
+.vn-guide-steps [aria-current=step] i { background:#ffffff29; }
+.vn-guide-body { background:white; border:1px solid var(--vn-line); border-radius:14px; padding:clamp(16px,3vw,30px); }
+.vn-guide-body h3,.vn-guide-body footer { margin-top:20px; }
+.vn-guide-body .vn-enroll,.vn-guide-body .vn-connect { margin:12px 0; max-width:540px; }
+.vn-scopes { padding-left:20px; line-height:1.9; }
+.vn-guide-body .vn-option { display:block; padding:10px 0; }
+.vn-relay { margin-top:16px; padding:14px 18px; border-left:3px solid #648c72; background:#f0f7f2; }
+.vn-connected { color:#205a3e; font-weight:650; }
+.vn-presets,.vn-starters { display:flex; flex-wrap:wrap; gap:8px; }
+.vn-new-chat .vn-starters { margin:14px auto; max-width:760px; justify-content:center; }
+.vnext .vn-starters button { font-size:13px; font-weight:500; }
+.vn-guide-again { text-align:center; margin-top:12px; }
+@media(max-width:660px){.vn-paths,.vn-credentials{grid-template-columns:1fr}.vn-guide-choice{padding-top:10px}.vnext .vn-path{padding:20px}}
 .vn-layout {
   display: grid;
   grid-template-columns: 260px minmax(0, 1fr);

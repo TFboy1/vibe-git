@@ -4,6 +4,8 @@ import { badRequest, forbidden, invalidState } from "../domain/errors.js";
 import { ApiKeyAdapter, BudgetStop } from "./compute.js";
 import { now, uid, type Repository } from "./repository.js";
 
+import { checkProxyReply } from "./spec.js";
+
 export class WaitingForRunner extends Error {}
 const queued = (s: V.DispatchJobStatus) => s === "QUEUED_OFFLINE" || s === "WAITING_WAKEUP";
 const liveMs = 45_000;
@@ -133,6 +135,13 @@ export class Dispatcher {
   private async route(run: V.Run, j: V.NegotiationDispatchJob) {
     const m = this.repo.get("members", run.spaceId, j.billingMemberId),
       t = Date.now();
+    if (j.request.actorRole === "member_proxy" && !j.request.humanReply) {
+      const bridge = this.repo.find("feishu_configs", run.spaceId, run.spaceId);
+      if (bridge?.status === "connected" && bridge.agentRelayEnabled && bridge.allowExternalAgentReplies && bridge.agentRelayChatId) {
+        this.save(run, j, "QUEUED_OFFLINE");
+        throw new WaitingForRunner();
+      }
+    }
     if (m.computeBackend.primary.kind === "api_key") return this.server(run, j, m.computeBackend.primary);
     if (this.online(m, t).length) this.save(run, j, "RUNNING_LOCAL_RUNNER");
     else {
@@ -226,6 +235,10 @@ export class Dispatcher {
         this.save(run, j, "TIMED_OUT_ESCALATED");
         continue;
       }
+      // Give thread runners a bounded opportunity before falling back to the member's API.
+      if (j.request.actorRole === "member_proxy" && !j.request.humanReply && queued(j.status) &&
+        t - Date.parse(j.createdAt) < Math.min(30000, run.negotiationConfig.softOfflineTimeoutSec * 1000) &&
+        this.repo.find("feishu_configs", run.spaceId, run.spaceId)?.allowExternalAgentReplies) continue;
       const fallback =
         m.computeBackend.primary.kind === "api_key" ? m.computeBackend.primary : m.computeBackend.fallback;
       if (fallback?.kind === "api_key") {
@@ -234,6 +247,30 @@ export class Dispatcher {
       }
       if (t >= Date.parse(j.softDeadline) && j.status !== "WAITING_WAKEUP") this.save(run, j, "WAITING_WAKEUP");
     }
+  }
+  completeRelay(run: V.Run, reply: V.FeishuRelayEnvelope) {
+    const query = reply.inReplyToId && this.repo.find("messages", run.id, reply.inReplyToId);
+    if (run.status !== "NEGOTIATING" || reply.round !== run.currentRound || !query || query.kind !== "CLARIFY_QUERY" ||
+        query.round !== run.currentRound || !query.id.endsWith(".CLARIFY_QUERY")) throw invalidState("提问已过期");
+    const job = this.repo.get("dispatch_jobs", run.id, query.id.slice(0, -".CLARIFY_QUERY".length));
+    if (!queued(job.status) || job.result || job.claimId || job.askId || job.policyOnly || job.request.humanReply ||
+        job.request.actorRole !== "member_proxy" || job.targetMemberId !== reply.memberId || query.subject !== reply.subject ||
+        !query.toActors.some(a => a.memberId === job.targetMemberId)) throw invalidState("未匹配到待答作业");
+    const { origin, query: action, policy } = job.request.inputPayload as {
+      origin: { node: V.BoundaryNode; tree: V.GrillTree }; query: {kind: string}; policy: string };
+    const kind = {QUERY_RESPONSE:"fact",CONCESSION_PROPOSAL:"concede",CHALLENGE:"propose_override",CLARIFY_QUERY:"",CONTRACT_DRAFT:""}[reply.kind];
+    if (!kind) throw invalidState("作业不接受此回复");
+    const output = {kind,statement:reply.body,anchors:reply.anchors};
+    checkProxyReply(this.repo,run,origin,job.targetMemberId,action.kind,policy,output);
+    const size = Buffer.byteLength(reply.body);
+    if (size > job.request.maxTokens * 4 || this.proxy.used(run.id) + size > run.negotiationConfig.tokenBudget)
+      throw invalidState("回复超出回合预算");
+    this.repo.atomic(() => {
+      this.repo.db.prepare("INSERT INTO v30_usage VALUES(?,?,?,?,?,?,?,?,?,?)").run(job.id + ".relay", run.id,
+        job.targetMemberId, "member_proxy", "feishu", "external", 0, size, "completed_estimated", now());
+      this.finish(run, job, { status: "completed", structuredOutput:output });
+    });
+    this.onReady(run);
   }
   register(m: V.Member, kind: V.LocalRunnerSession["kind"]) {
     const id = uid();
