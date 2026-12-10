@@ -1,5 +1,11 @@
 # Vibe-Git 0.20
 
+## vNext 跨职能对齐空间
+
+在本目录使用 Node.js 24 运行 `npm run start:vnext`，或运行 `docker compose up --build -d`。打开 `http://localhost:8787/vnext` 创建空间，在「成员与算力」生成邀请链接。团队成员从各自浏览器加入、绑定个人 API Key，随后在同一 Run 中提交边界、处理决策卡并签收。远程团队请在团队 HTTPS 域名下打开页面再生成邀请。
+
+Docker 默认仅在本机监听，并使用 `workspace` 卷持久化 SQLite 和密钥。将 `VIBE_GIT_MASTER_KEY` 设为 32 字节随机密钥的 Base64 或十六进制编码，可使用自管主密钥。单机试用默认在数据目录保存私有主密钥文件，备份数据库时须同时保留该文件或外部主密钥。
+
 当前 `codex/frontend-rebuild` 分支的 Vue 工作台以当前行动为入口：队长简述目标，AI 仅追问关键歧义，按项目介入偏好准备或发布需求与分工；成员可以只接任务，复制指令给现有开发 AI，通过 Skill 同步与汇报。主导航为工作台、需求、任务、变更、设置；个人想法是可选输入。`npm run build` 同时构建前后端，`vibe-git open` 打开本机工作台。启动与操作步骤见[超敏捷协作](docs/AGILE-WORKFLOW.md)；下文保留历史流程说明。
 
 Vibe-Git 是一个 **CLI 主导、网页观察** 的多人 Codex 协作控制面。队长只启动一个 Host 和 Cloudflare Quick Tunnel；每位成员从自己的 Git 工作区连接，不需要填写项目名称、成员名字或固定 A/B/C 身份。

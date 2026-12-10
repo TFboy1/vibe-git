@@ -1,0 +1,384 @@
+import { Type as T, type Static, type TProperties, type TSchema } from "@sinclair/typebox";
+import { Ajv, type ValidateFunction } from "ajv";
+
+// Each exported schema is also the source of its wire type.
+export const object = <P extends TProperties>(properties: P) => T.Object(properties, { additionalProperties: false });
+export const choice = <V extends string>(...values: V[]) => T.Unsafe<V>({ type: "string", enum: values });
+export const str = T.String({ minLength: 1, pattern: "\\S" });
+export const ids = T.Array(str, { uniqueItems: true });
+const positive = T.Integer({ minimum: 1 }),
+  count = T.Integer({ minimum: 0 });
+const optional = T.Optional,
+  nullable = T.Union([str, T.Null()]);
+export const DomainRole = choice("pm", "design", "frontend", "backend", "mobile", "infra", "qa", "lead");
+export type DomainRole = Static<typeof DomainRole>;
+export const DelegationMode = choice("strict", "tiered", "autonomous_ratify");
+export type DelegationMode = Static<typeof DelegationMode>;
+export const EpistemicTier = choice("HARD", "FLEXIBLE", "DELEGATED", "OPEN_Q");
+export type EpistemicTier = Static<typeof EpistemicTier>;
+export const Provider = choice("openai", "anthropic", "google", "openai_compatible");
+export const ComputeBackendSpec = object({
+  kind: choice("api_key", "codex_local", "orca_orchestration"),
+  credentialVaultRef: optional(str),
+  provider: optional(Provider),
+  model: optional(str),
+  baseUrl: optional(str),
+  orcaAgentId: optional(str),
+  orcaEnvironment: optional(str),
+  localRunnerNodeId: optional(str)
+});
+export type ComputeBackendSpec = Static<typeof ComputeBackendSpec>;
+export const MemberComputeBackendConfig = object({
+  primary: ComputeBackendSpec,
+  fallback: optional(T.Union([ComputeBackendSpec, T.Null()]))
+});
+export type MemberComputeBackendConfig = Static<typeof MemberComputeBackendConfig>;
+export const Space = object({ id: str, name: str, createdAt: str });
+export type Space = Static<typeof Space>;
+export const MemberProfile = object({
+  displayName: str,
+  kind: choice("code", "stakeholder"),
+  roles: T.Array(DomainRole, { minItems: 1, uniqueItems: true }),
+  ownedModuleIds: ids,
+  defaultDelegationMode: DelegationMode,
+  imHandles: optional(
+    object({ feishu: optional(str), wecom: optional(str), dingtalk: optional(str), slack: optional(str) })
+  )
+});
+export const Member = object({
+  id: str,
+  spaceId: str,
+  ...MemberProfile.properties,
+  computeBackend: MemberComputeBackendConfig
+});
+export type Member = Static<typeof Member>;
+export const FactAnchor = T.Union([
+  object({ kind: T.Literal("clause"), clauseId: str, revision: positive }),
+  object({ kind: T.Literal("grill"), grillTreeId: str, nodeId: str }),
+  object({
+    kind: T.Literal("code"),
+    repoId: str,
+    commitSha: T.String({ pattern: "^[a-fA-F0-9]{7,64}$" }),
+    path: str,
+    startLine: positive,
+    endLine: positive
+  }),
+  object({ kind: T.Literal("doc"), docId: str, revision: positive, sectionId: str })
+]);
+export type FactAnchor = Static<typeof FactAnchor>;
+export const BoundaryNode = object({
+  id: str,
+  parentId: nullable,
+  domain: DomainRole,
+  statement: str,
+  tier: EpistemicTier,
+  targetDomain: optional(DomainRole),
+  rationale: optional(str),
+  supportingAnchors: T.Array(FactAnchor),
+  clauseId: str,
+  moduleId: str
+});
+export type BoundaryNode = Static<typeof BoundaryNode>;
+export const GrillTree = object({
+  id: str,
+  runId: str,
+  ownerMemberId: str,
+  revision: positive,
+  delegationMode: DelegationMode,
+  nodes: T.Array(BoundaryNode, { minItems: 1 }),
+  attachedDocIds: ids,
+  frozenAt: str,
+  sha256: T.String({ pattern: "^[a-f0-9]{64}$" })
+});
+export type GrillTree = Static<typeof GrillTree>;
+export function evaluateDelegationPolicy(mode: DelegationMode, tier: EpistemicTier | "NEW", scopeImpact = true) {
+  if (tier === "HARD") return mode === "autonomous_ratify" ? "PROPOSED_OVERRIDE" : "ASK_HUMAN";
+  if (tier === "DELEGATED" || tier === "OPEN_Q") return mode === "strict" ? "FACT_ONLY" : "AUTONOMOUS";
+  if (mode === "strict" || (mode === "tiered" && tier === "NEW" && scopeImpact)) return "ASK_HUMAN";
+  return "RECORD_CONCESSION";
+}
+const actor = object({ type: choice("coordinator", "member_agent", "human"), memberId: optional(str) });
+export const NegotiationMessage = object({
+  id: str,
+  runId: str,
+  round: positive,
+  kind: choice(
+    "CLARIFY_QUERY",
+    "QUERY_RESPONSE",
+    "CHALLENGE",
+    "CONCESSION_PROPOSAL",
+    "CONTRACT_DRAFT",
+    "ASK_HUMAN",
+    "HUMAN_REPLY"
+  ),
+  fromActor: actor,
+  toActors: T.Array(actor),
+  subject: str,
+  body: str,
+  anchors: T.Array(FactAnchor),
+  concessionRecord: optional(
+    object({
+      originalGrillNodeId: str,
+      originalTier: EpistemicTier,
+      proposedChange: str,
+      requiresExplicitSignoff: T.Boolean()
+    })
+  ),
+  inReplyToId: optional(str),
+  createdAt: str
+});
+export type NegotiationMessage = Static<typeof NegotiationMessage>;
+export const CircuitBreaker = choice("NO_PROGRESS", "MAX_ROUNDS", "TOKEN_BUDGET", "TIME_BUDGET");
+export type CircuitBreaker = Static<typeof CircuitBreaker>;
+export const BudgetState = object({
+  usedTokens: count,
+  warned: T.Boolean(),
+  startedAt: optional(str),
+  stopReason: optional(CircuitBreaker)
+});
+export type BudgetState = Static<typeof BudgetState>;
+export const NegotiationRoundRecord = object({
+  round: positive,
+  phase: choice("FACTS", "CONVERGENCE", "RESIDUAL"),
+  addedFacts: count,
+  closedQuestions: count,
+  reducedConflicts: count,
+  finishedAt: str,
+  stopReason: optional(CircuitBreaker)
+});
+export type NegotiationRoundRecord = Static<typeof NegotiationRoundRecord>;
+export const Option = object({ id: str, label: str, tradeOffs: str, effortDelta: optional(str) });
+export const DecisionCard = object({
+  id: str,
+  runId: str,
+  domain: DomainRole,
+  category: choice("scope", "experience", "module", "contract", "tradeoff"),
+  clauseId: str,
+  moduleId: str,
+  title: str,
+  summary: str,
+  evidenceAnchors: T.Array(FactAnchor),
+  approverMemberIds: ids,
+  impactScope: object({ memberIds: ids, moduleIds: ids, contractIds: ids }),
+  cosignerMemberIds: ids,
+  tieBreakerMemberId: str,
+  options: T.Array(Option, { minItems: 2, maxItems: 3 }),
+  recommendedOptionId: str,
+  customOptionD: optional(
+    object({
+      authorMemberId: str,
+      statement: str,
+      rationale: str,
+      ambiguityCheckPassed: T.Boolean(),
+      ambiguityNotes: optional(str),
+      checkStatus: choice("checking", "clear", "ambiguous", "confirmed", "failed")
+    })
+  ),
+  asyncBounceCount: count,
+  microSyncBriefMarkdown: optional(str),
+  selectedOutcome: optional(
+    object({
+      choice: choice("preset", "custom_d", "micro_sync"),
+      optionId: optional(str),
+      finalStatement: str,
+      rationale: str,
+      decidedByMemberIds: ids,
+      decidedAt: str
+    })
+  ),
+  rejectedProposals: optional(T.Array(object({ option: str, reason: str, memberId: str }))),
+  status: choice(
+    "OPEN",
+    "VALIDATING_CUSTOM_OPTION",
+    "AWAITING_COSIGN",
+    "MICRO_SYNC_RECOMMENDED",
+    "RESOLVED",
+    "DISMISSED"
+  )
+});
+export type DecisionCard = Static<typeof DecisionCard>;
+const adrId = T.String({ pattern: "^ADR-[0-9]{4,}$" });
+export const DecisionLedgerEntry = object({
+  id: adrId,
+  spaceId: str,
+  runId: str,
+  sourceCardId: optional(str),
+  domain: DomainRole,
+  title: str,
+  context: str,
+  decision: str,
+  rejectedAlternatives: T.Array(object({ option: str, reason: str })),
+  rationale: str,
+  decidedByMemberIds: ids,
+  supersedesDecisionIds: T.Array(adrId),
+  affectedClauseIds: ids,
+  evidenceAnchors: T.Array(FactAnchor),
+  revisitCondition: optional(str),
+  createdAt: str
+});
+export type DecisionLedgerEntry = Static<typeof DecisionLedgerEntry>;
+export const CanonicalClause = object({
+  clauseId: str,
+  spaceId: str,
+  moduleId: str,
+  title: str,
+  canonicalText: str,
+  status: choice("ACTIVE", "DEPRECATED", "SUPERSEDED"),
+  revision: positive,
+  lastDecisionId: adrId,
+  historyDecisionIds: T.Array(adrId),
+  ownerMemberIds: ids,
+  updatedAt: str
+});
+export type CanonicalClause = Static<typeof CanonicalClause>;
+export const NegotiationConfig = object({
+  maxRounds: T.Integer({ minimum: 1, maximum: 3 }),
+  softOfflineTimeoutSec: positive,
+  tokenBudget: positive,
+  timeBudgetMs: positive
+});
+export const Run = object({
+  id: str,
+  spaceId: str,
+  title: str,
+  objective: str,
+  sponsorMemberId: str,
+  participantMemberIds: ids,
+  parentRunId: optional(nullable),
+  dependsOnRunIds: ids,
+  status: choice(
+    "GRILLING",
+    "NEGOTIATING",
+    "AWAITING_DECISIONS",
+    "AWAITING_SIGNOFF",
+    "OVERLAP_BLOCKED",
+    "FROZEN_EXECUTING",
+    "COMPLETED",
+    "ABORTED"
+  ),
+  negotiationConfig: NegotiationConfig,
+  currentRound: count,
+  specSnapshotRevision: count,
+  createdAt: str,
+  frozenAt: optional(nullable),
+  completedAt: optional(nullable),
+  budget: BudgetState,
+  rounds: T.Array(NegotiationRoundRecord),
+  roundBaseline: optional(object({ questions: count, conflicts: count, facts: count }))
+});
+export type Run = Static<typeof Run>;
+export const InterfaceContractV30 = object({
+  id: str,
+  runId: str,
+  title: str,
+  providerMemberId: str,
+  consumerMemberIds: T.Array(str, { minItems: 1, uniqueItems: true }),
+  clauseIds: ids,
+  signature: str,
+  errorCodes: ids,
+  examples: T.Array(str),
+  verificationCommands: ids,
+  evidenceAnchors: T.Array(FactAnchor, { minItems: 1 })
+});
+export type InterfaceContractV30 = Static<typeof InterfaceContractV30>;
+export const WorkstreamTask = object({
+  id: str,
+  runId: str,
+  assigneeMemberId: str,
+  repoId: optional(nullable),
+  worktreeBranch: optional(nullable),
+  title: str,
+  clauseIds: ids,
+  contractIds: ids,
+  dependencies: T.Array(object({ upstreamTaskId: str, mode: choice("HARD", "CONTRACT"), contractId: optional(str) })),
+  ownedPaths: ids,
+  excludedPaths: ids,
+  verificationCommands: ids,
+  status: choice("PENDING", "READY", "IN_PROGRESS", "BLOCKED", "AWAITING_VERIFY", "DONE"),
+  followUpFlags: T.Array(object({ id: str, summary: str, anchors: T.Array(FactAnchor), createdAt: str })),
+  completionEvidence: optional(
+    object({
+      baseSha: str,
+      headSha: str,
+      changedPaths: ids,
+      ownershipViolations: ids,
+      commandResults: T.Array(object({ command: str, exitCode: T.Integer(), summary: str })),
+      verifiedAt: str
+    })
+  )
+});
+export type WorkstreamTask = Static<typeof WorkstreamTask>;
+export const SignoffRecord = object({ runId: str, memberId: str, specHash: str, signedAt: str });
+export type SignoffRecord = Static<typeof SignoffRecord>;
+export const DraftClause = object({
+  clauseId: str,
+  moduleId: str,
+  title: str,
+  canonicalText: str,
+  baseRevision: count,
+  ownerMemberIds: ids,
+  evidenceAnchors: T.Array(FactAnchor)
+});
+export type DraftClause = Static<typeof DraftClause>;
+export const ZeroTranslationSpecView = object({
+  runId: str,
+  specHash: str,
+  clauses: T.Array(DraftClause),
+  deltaClauseIds: ids,
+  relevantClauseIds: ids,
+  concessions: T.Array(
+    object({
+      clauseId: str,
+      originalText: str,
+      canonicalText: str,
+      tier: EpistemicTier,
+      anchor: FactAnchor,
+      evidence: T.Array(FactAnchor)
+    })
+  ),
+  give: T.Array(InterfaceContractV30),
+  get: T.Array(InterfaceContractV30),
+  tasks: T.Array(WorkstreamTask),
+  requiredMemberIds: ids,
+  signoffs: T.Array(SignoffRecord)
+});
+export type ZeroTranslationSpecView = Static<typeof ZeroTranslationSpecView>;
+export const ComputeTurnRequest = object({
+  turnId: str,
+  runId: str,
+  billingMemberId: str,
+  targetActorMemberId: str,
+  actorRole: choice("coordinator", "member_proxy", "local_grill", "ambiguity_checker"),
+  systemPrompt: str,
+  inputPayload: T.Unknown(),
+  outputSchema: T.Record(T.String(), T.Unknown()),
+  readOnlyTools: T.Array(choice("query_central_index", "get_clause", "get_adr", "get_grill_node")),
+  maxTokens: positive,
+  timeoutMs: positive
+});
+export type ComputeTurnRequest = Static<typeof ComputeTurnRequest>;
+export const ComputeTurnResult = object({
+  status: choice("completed", "ask_human", "failed", "timeout"),
+  structuredOutput: optional(T.Unknown()),
+  humanAsk: optional(object({ question: str, contextAnchors: T.Array(FactAnchor), suggestedOptions: optional(ids) })),
+  tokenUsage: optional(object({ input: count, output: count, provider: str, model: str })),
+  error: optional(str)
+});
+export type ComputeTurnResult = Static<typeof ComputeTurnResult>;
+export interface MemberComputeAdapter {
+  readonly kind: ComputeBackendSpec["kind"];
+  checkAvailability(memberId: string): Promise<{ online: boolean; detail: string }>;
+  executeTurn(memberId: string, req: ComputeTurnRequest): Promise<ComputeTurnResult>;
+  cancelTurn(turnId: string): Promise<void>;
+}
+const validator = new Ajv({ strict: false });
+const compiled = new Map<string, ValidateFunction>();
+export function conforms<S extends TSchema>(schema: S, value: unknown): value is Static<S> {
+  const key = JSON.stringify(schema);
+  let validate = compiled.get(key);
+  if (!validate) {
+    validate = validator.compile(schema);
+    compiled.set(key, validate);
+  }
+  return validate(value) === true;
+}

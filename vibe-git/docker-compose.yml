@@ -1,0 +1,12 @@
+services:
+  control-plane:
+    build: .
+    ports:
+      - "${VIBE_GIT_BIND_ADDRESS:-127.0.0.1}:8787:8787"
+    environment:
+      - VIBE_GIT_MASTER_KEY
+    volumes:
+      - workspace:/var/lib/vibe-git
+    restart: unless-stopped
+volumes:
+  workspace:

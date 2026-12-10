@@ -1,0 +1,167 @@
+.vnext {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 20px 0 64px;
+  color: var(--fgColor-default, #24292f);
+}
+.vnext h1,
+.vnext h2,
+.vnext h3 {
+  margin: 0 0 0.6rem;
+  line-height: 1.25;
+}
+.vn-kicker,
+.vnext small,
+.vn-muted {
+  color: #576574;
+}
+.vnext small,
+.vnext code {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.vn-head,
+.vn-actions,
+.vn-tabs,
+.vn-row {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.vn-head {
+  justify-content: space-between;
+  margin: 12px 0;
+}
+.vn-tabs {
+  border-bottom: 1px solid #ccd5de;
+  padding: 12px 0;
+  margin: 12px 0 24px;
+}
+.vn-tabs small {
+  margin-left: auto;
+}
+.vnext button,
+.vnext input,
+.vnext select,
+.vnext textarea {
+  font: inherit;
+  padding: 7px 10px;
+  border-radius: 5px;
+  border: 1px solid #b9c5cc;
+  color: inherit;
+  background: white;
+}
+.vnext button {
+  cursor: pointer;
+  min-height: 35px;
+}
+.vnext button:hover:not(:disabled),
+.vnext [aria-pressed="true"] {
+  border-color: #236448;
+  background: #eef7f0;
+}
+.vnext button.primary {
+  background: #215b41;
+  color: white;
+}
+.vnext button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.vn-grid,
+.vn-board {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 16px;
+  align-items: start;
+}
+.vn-board button {
+  text-align: left;
+  display: grid;
+  gap: 6px;
+  padding: 14px;
+  overflow-wrap: anywhere;
+}
+.vn-panel {
+  border: 1px solid #d4dce1;
+  border-radius: 8px;
+  background: white;
+  padding: 18px;
+  margin: 14px 0;
+  min-width: 0;
+}
+.vnext label:not(.vn-check) {
+  display: grid;
+  gap: 4px;
+  margin: 10px 0;
+  font-size: 14px;
+}
+.vn-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: 10px;
+}
+.vnext textarea {
+  width: 100%;
+  min-height: 62px;
+}
+.vnext fieldset {
+  border: 1px solid #d4dce1;
+  padding: 10px;
+  margin: 10px 0;
+  border-radius: 5px;
+}
+.vnext article {
+  padding: 12px 0;
+  border-top: 1px solid #e3e9ec;
+}
+.vnext details {
+  padding: 6px 0;
+}
+.vnext summary {
+  cursor: pointer;
+}
+.vn-interview {
+  grid-template-columns: minmax(190px, 1fr) minmax(280px, 2fr);
+}
+.vn-run {
+  margin-top: 26px;
+}
+.vn-verbatim {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.vn-relevant {
+  border-left: 3px solid #377550;
+  padding-left: 12px !important;
+}
+.vn-diff {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  background: #f1f6f3;
+  padding: 12px;
+}
+.vn-error {
+  color: #932b23;
+  background: #fff2ef;
+  padding: 12px;
+}
+.vnext button:focus-visible,
+.vnext a:focus-visible {
+  outline: 3px solid #33739b;
+}
+@media (max-width: 640px) {
+  .vn-interview,
+  .vn-diff {
+    grid-template-columns: 1fr;
+  }
+  .vn-tabs small {
+    margin-left: 0;
+  }
+  .vnext {
+    padding: 8px;
+  }
+}

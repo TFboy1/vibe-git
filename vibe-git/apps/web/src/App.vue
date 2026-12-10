@@ -67,7 +67,8 @@ function keys(event: KeyboardEvent) {
   }
 }
 watch(() => route.fullPath, () => { search.value = typeof route.query.q === "string" ? route.query.q : ""; }, { immediate: true });
-onMounted(() => { void store.start(); window.addEventListener("keydown", keys); });
+onMounted(() => { if (route.path !== "/vnext" && location.pathname !== "/vnext") void store.start(); window.addEventListener("keydown", keys); });
+watch(() => route.path, (path, previous) => { if (previous === "/vnext" && path !== previous && !store.ready) void store.start(); });
 let noticeTimer: ReturnType<typeof setTimeout> | undefined;
 watch(() => store.notice, value => { clearTimeout(noticeTimer); if (value) noticeTimer = setTimeout(() => { store.notice = ""; }, 4_500); });
 onBeforeUnmount(() => { store.stop(); clearTimeout(noticeTimer); window.removeEventListener("keydown", keys); });
@@ -87,13 +88,15 @@ onBeforeUnmount(() => { store.stop(); clearTimeout(noticeTimer); window.removeEv
         </div>
       </div>
       <nav class="repository-nav workflow-nav" aria-label="协作步骤">
+        <a href="/vnext" :class="{ active: section === 'vnext' }">跨职能对齐</a>
         <RouterLink to="/" :class="{ active: route.path === '/' }" :aria-current="route.path === '/' ? 'page' : undefined" class="workflow-home"><Icon name="code" :size="18" />首页</RouterLink>
         <RouterLink v-for="(entry, index) in entries" :key="entry.path" :to="entry.path" :class="{ active: section === entry.section, 'current-stage': stage === entry.section }" :aria-current="section === entry.section ? 'page' : undefined"><span class="step-number">{{ index + 1 }}</span><span>{{ entry.text }}</span><small v-if="stage === entry.section">当前阶段</small></RouterLink>
       </nav>
     </header>
     <main class="repository-main">
-      <div v-if="store.error" class="global-error" role="alert"><div><strong>{{ errorAdvice.title }}</strong><p>{{ store.error }}</p><small>{{ errorAdvice.preserved }}</small><p>下一步：{{ errorAdvice.next }}</p><button v-if="errorAdvice.syncFirst" class="text-button" :disabled="store.busy" @click="recover">同步实际状态</button></div><button class="icon-btn" aria-label="关闭错误提示" @click="store.error = ''"><Icon name="close" :size="16" /></button></div>
-      <div v-if="!store.ready" class="loading-page"><span class="working-dot"></span><p>正在连接协作房间…</p></div>
+      <div v-if="store.error && section !== 'vnext'" class="global-error" role="alert"><div><strong>{{ errorAdvice.title }}</strong><p>{{ store.error }}</p><small>{{ errorAdvice.preserved }}</small><p>下一步：{{ errorAdvice.next }}</p><button v-if="errorAdvice.syncFirst" class="text-button" :disabled="store.busy" @click="recover">同步实际状态</button></div><button class="icon-btn" aria-label="关闭错误提示" @click="store.error = ''"><Icon name="close" :size="16" /></button></div>
+      <RouterView v-if="section === 'vnext'" />
+      <div v-else-if="!store.ready" class="loading-page"><span class="working-dot"></span><p>正在连接协作房间…</p></div>
       <section v-else-if="!store.data" class="connection-page paper"><Icon name="code" :size="32" /><h1>进入你的团队工作区</h1><p>成员先使用邀请命令连接本机项目，再运行命令打开工作台。</p><code>vibe-git open</code><button class="btn primary" @click="store.start()">重新连接 <Icon name="arrow" /></button></section>
       <template v-else>
         <div v-if="!store.local" class="legacy-notice">请在自己的电脑运行 <code>vibe-git open</code>，进入可编辑的本机工作台。</div>

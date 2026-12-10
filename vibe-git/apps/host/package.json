@@ -11,10 +11,15 @@
     "build": "tsc -p tsconfig.build.json"
   },
   "dependencies": {
+    "@fastify/websocket": "^11.3.8",
+    "@sinclair/typebox": "^0.34.52",
     "@vibe-git/protocol": "0.1.0",
+    "ajv": "^8.20.0",
     "fastify": "^5.6.0"
   },
   "devDependencies": {
-    "tsx": "^4.20.5"
+    "@types/ws": "^8.18.2",
+    "tsx": "^4.20.5",
+    "ws": "^8.23.2"
   }
 }

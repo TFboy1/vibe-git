@@ -11,6 +11,8 @@ import { V20Repository } from "./v20/repository.js";
 import { ensureV20Runtime } from "./v20/runtime-secrets.js";
 import { registerV20Routes } from "./v20/routes.js";
 import { V20Service } from "./v20/service.js";
+import { routes as registerV30 } from "./v30/routes.js";
+import { Repository as V30Repository } from "./v30/repository.js";
 
 function defaultDataRoot(): string {
   return resolve(process.env.VIBE_GIT_DATA_DIR?.trim() || resolve(homedir(), ".vibe-git", "development-host"));
@@ -24,6 +26,7 @@ export interface BuildAppOptions {
   logger?: boolean | { level: "warn"; stream?: NodeJS.WritableStream };
   cloudflareManager?: CloudflareManager;
   backupDatabase?: boolean;
+  v30Transport?: typeof fetch;
 }
 
 async function backupBeforeSchemaUpgrade(dbPath: string, dataDir: string): Promise<void> {
@@ -89,7 +92,8 @@ export async function buildApp(options: BuildAppOptions = {}) {
     return reply.status(500).send({ error: "Host 内部错误", code: "INTERNAL_ERROR" });
   });
 
-  await registerV20Routes(app, service, cloudflareManager);
+  await app.register(async scope => registerV30(scope, new V30Repository(db), dataDir, options.v30Transport), { prefix: "/api/v30" });
+  await app.register(async scope => registerV20Routes(scope, service, cloudflareManager));
   if (options.staticDir) await registerStatic(app, options.staticDir);
   return app;
 }
