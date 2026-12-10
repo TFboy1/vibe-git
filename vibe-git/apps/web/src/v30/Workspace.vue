@@ -91,8 +91,7 @@ async function enroll() {
   setup.value = false;
   joinToken.value = "";
   history.replaceState(null, "", location.pathname);
-  await s.init();
-  await s.enter(r.space.id);
+  await s.init(r.space.id);
   if (r.invite) inviteLink.value = link(r.space.id, r.invite);
   tab.value = "team";
 }

@@ -42,6 +42,7 @@ export interface Exchange {
   input: string;
 }
 export interface RunData {
+  confirmableTaskIds: string[];
   jobs: Pick<V.NegotiationDispatchJob,"id"|"targetMemberId"|"billingMemberId"|"status"|"updatedAt">[];
   tasks: V.WorkstreamTask[];
   signals: V.TaskSignal[];
@@ -66,7 +67,7 @@ export const useVNext = defineStore("v30", () => {
     error = ref(""),
     busy = ref(false),
     live = ref(false);
-  const pendingLink=ref<V.DeepLinkTarget>(), linkedDelivery=ref<V.ImDeliveryRecord>();
+  const pendingLink = ref(""), linkedDelivery = ref<V.ImDeliveryRecord>();
   const base = computed(() => "/spaces/" + encodeURIComponent(spaceId.value)),
     runBase = computed(() => base.value + "/runs/" + encodeURIComponent(runId.value));
   let socket: WebSocket | undefined,
@@ -187,28 +188,32 @@ export const useVNext = defineStore("v30", () => {
     await nextTick();
     focusTarget(target.targetKind, target.targetId);
   }
-  async function unlockLink(credential: string) {
-    const target = pendingLink.value;
-    if (!target) return;
-    await api("/spaces/" + encodeURIComponent(target.spaceId) + "/session", "POST", {}, credential);
+  async function unlockLink(credential?: string) {
+    if (!pendingLink.value) return;
+    const target = await api<V.DeepLinkTarget | { status: "gone" | "login_required"; message: string }>(
+      "/tickets/redeem", "POST", { ticket: pendingLink.value, interactive: true }, credential
+    );
+    if ("status" in target) {
+      if (target.status === "gone") pendingLink.value = "";
+      if (target.status === "gone" || credential) error.value = target.message;
+      return;
+    }
+    pendingLink.value = "";
     spaces.value = await api<V.Space[]>("/spaces");
-    pendingLink.value = undefined;
     await openTarget(target);
   }
-  async function init() {
+  async function init(preferredSpaceId?: string) {
     const url = new URL(location.href),
       ticket = url.searchParams.get("ticket");
     if (ticket) {
       url.searchParams.delete("ticket");
       history.replaceState(null, "", url.pathname + url.search + url.hash);
-      const target = await api<V.DeepLinkTarget>("/tickets/redeem", "POST", { ticket });
-      spaces.value = await api<V.Space[]>("/spaces");
-      if (spaces.value.some((s) => s.id === target.spaceId)) await openTarget(target);
-      else pendingLink.value = target;
+      pendingLink.value = ticket;
+      await unlockLink();
       return;
     }
     spaces.value = await api<V.Space[]>("/spaces");
-    if (spaces.value.length) await enter(spaces.value[0]!.id);
+    if (spaces.value.length) await enter(preferredSpaceId ?? spaces.value[0]!.id);
   }
   const name = (id: string) => data.value?.members.find((m) => m.id === id)?.displayName ?? id;
   return {

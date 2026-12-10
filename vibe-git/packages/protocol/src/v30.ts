@@ -47,6 +47,7 @@ export const ImWebhookConfig = object({
   memberId: str,
   platform: ImPlatform,
   recipient: str,
+  webhookUrl: optional(str),
   appId: optional(str),
   enabled: T.Boolean()
 });

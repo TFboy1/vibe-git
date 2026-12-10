@@ -368,6 +368,26 @@ export function approveOwnership(
   repo.event(run.spaceId, run.id, "task.ownership_approved", task.id);
   return repo.put("tasks", run.id, task.id, task);
 }
+export function completionIssue(repo: Repository, task: V.WorkstreamTask, headSha: string | undefined) {
+  const e = task.completionEvidence;
+  if (
+    !["BLOCKED", "AWAITING_VERIFY"].includes(task.status) ||
+    !e ||
+    e.headSha !== headSha ||
+    !commandsPassed(repo, task, e)
+  )
+    return "须提交通过全部验证命令的当前证据";
+  for (const p of e.ownershipViolations) {
+    const owners = task.ownershipReview?.find((v) => v.path === p)?.memberIds ?? [];
+    if (
+      !owners.length ||
+      !owners.every((id) =>
+        task.ownershipApprovals?.some((a) => a.memberId === id && a.headSha === headSha && a.paths.includes(p))
+      )
+    )
+      return "越界路径尚未获受影响 Owner 确认";
+  }
+}
 export function confirmDone(
   repo: Repository,
   run: V.Run,
@@ -378,24 +398,8 @@ export function confirmDone(
 ) {
   executing(run);
   assignee(task, actor);
-  const e = task.completionEvidence;
-  if (
-    !["BLOCKED", "AWAITING_VERIFY"].includes(task.status) ||
-    !e ||
-    e.headSha !== headSha ||
-    !commandsPassed(repo, task, e)
-  )
-    throw invalidState("须提交通过全部验证命令的当前证据");
-  for (const p of e.ownershipViolations) {
-    const owners = task.ownershipReview?.find((v) => v.path === p)?.memberIds ?? [];
-    if (
-      !owners.length ||
-      !owners.every((id) =>
-        task.ownershipApprovals?.some((a) => a.memberId === id && a.headSha === headSha && a.paths.includes(p))
-      )
-    )
-      throw invalidState("越界路径尚未获受影响 Owner 确认");
-  }
+  const issue = completionIssue(repo, task, headSha);
+  if (issue) throw invalidState(issue);
   task.status = "DONE";
   repo.put("tasks", run.id, task.id, task);
   repo.event(run.spaceId, run.id, "task.done", task.id);

@@ -59,7 +59,7 @@ export async function runRunner(client = new V30Client()) {
   const session = await client.call<V.LocalRunnerSession>("/runners/register", { kind: adapter.kind });
   if (session.memberId !== member.id) throw Error("Runner 身份与登录成员不符");
   let socket: WebSocket | undefined,
-    running = false,
+    activeTurn: string | undefined,
     pumping = false,
     cursor = 0,
     stopped = false;
@@ -91,13 +91,14 @@ export async function runRunner(client = new V30Client()) {
           throw e;
         }
       }
-      if (running || !jobs.length) return;
+      if (stopped || activeTurn || !jobs.length) return;
       const next = jobs[0]!,
         base = "/runs/" + segment(next.runId) + "/jobs";
       const job = await client.call<V.NegotiationDispatchJob>(base + "/claim", {
         runnerId: session.id,
         jobId: next.jobId
       });
+      if (stopped) return;
       if (
         !V.conforms(V.NegotiationDispatchJob, job) ||
         job.targetMemberId !== member.id ||
@@ -109,7 +110,7 @@ export async function runRunner(client = new V30Client()) {
       )
         throw Error("领取回执身份不匹配");
       assertPersonalTurn(member.id, job.billingMemberId, job.request);
-      running = true;
+      activeTurn = job.request.turnId;
       void adapter
         .executeTurn(member.id, job.request)
         .catch((e) => ({ status: "failed" as const, error: String(e) }))
@@ -120,7 +121,7 @@ export async function runRunner(client = new V30Client()) {
           };
         })
         .finally(() => {
-          running = false;
+          activeTurn = undefined;
           void pump();
         });
     } catch (e) {
@@ -143,4 +144,6 @@ export async function runRunner(client = new V30Client()) {
     process.once("SIGINT", stop);
     process.once("SIGTERM", stop);
   });
+  if (activeTurn) await adapter.cancelTurn(activeTurn);
+  await client.call("/runners/disconnect", { runnerId: session.id });
 }

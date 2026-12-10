@@ -25,7 +25,7 @@ import { decide, proposeD } from "./decisions.js";
 import { context, freezeTree, interview } from "./grill.js";
 import { humanReply, Negotiator } from "./negotiation.js";
 import { check, now, Repository, uid } from "./repository.js";
-import { completeRun, ownershipInbox } from "./guardrails.js";
+import { completeRun, completionIssue, ownershipInbox } from "./guardrails.js";
 import { executionRoutes, type Path } from "./execution-routes.js";
 import { freeze, sign, specView } from "./spec.js";
 
@@ -336,6 +336,7 @@ export async function routes(
   });
   app.get<Path>(runPath, async (q) => {
     const { member, run } = session(q);
+    const tasks = repo.list("tasks", run.id);
     return {
       run,
       jobs: repo.list("dispatch_jobs", run.id).map(({ id, targetMemberId, billingMemberId, status, updatedAt }) => ({
@@ -345,7 +346,8 @@ export async function routes(
         status,
         updatedAt
       })),
-      tasks: repo.list("tasks", run.id),
+      tasks,
+      confirmableTaskIds: tasks.filter(t => t.assigneeMemberId === member.id && !completionIssue(repo, t, t.completionEvidence?.headSha)).map(t => t.id),
       signals: repo.list("task_signals", run.id),
       centralFacts: index.semantic(run.spaceId, { query: run.objective.slice(0, 4096), limit: 8 }),
       trees: repo.list("grills", run.id),

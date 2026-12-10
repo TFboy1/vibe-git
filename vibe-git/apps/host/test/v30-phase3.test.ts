@@ -237,8 +237,12 @@ it.each(["reconnect", "takeover"])("软超时后 %s", async (mode) => {
   expect(f.job(r, "local").status).toBe("WAITING_WAKEUP");
   expect(f.repo.events("space", 0).some((e) => e.kind === "LOCAL_RUNNER_OFFLINE")).toBe(true);
   if (mode === "reconnect") {
-    await f.req("/runners/register", { kind: "codex_local" }, "local");
+    const { id } = await f.req("/runners/register", { kind: "codex_local" }, "local");
     expect(f.job(r, "local").status).toBe("RUNNING_LOCAL_RUNNER");
+    await f.req("/runners/disconnect", { runnerId: id }, "remote");
+    expect(f.job(r, "local").status).toBe("RUNNING_LOCAL_RUNNER");
+    await f.req("/runners/disconnect", { runnerId: id }, "local");
+    expect(f.job(r, "local").status).toBe("QUEUED_OFFLINE");
   } else {
     const path = "/runs/round/jobs/" + f.job(r, "local").id + "/takeover";
     await f.req(path, {}, "remote", 403);

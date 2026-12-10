@@ -44,12 +44,13 @@ watch(
     accessToken.value = "";
     signingSecret.value = "";
   },
-  { immediate: true }
+  { immediate: true, flush: "sync" }
 );
 function showConfig(c?: V.ImWebhookConfig) {
   recipient.value = c?.recipient ?? "";
   appId.value = c?.appId ?? "";
   platform.value = c?.platform ?? "feishu";
+  url.value = c?.webhookUrl ?? endpoints[platform.value];
   enabled.value = c?.enabled ?? true;
   accessToken.value = "";
   signingSecret.value = "";
@@ -75,7 +76,7 @@ watch(
   { immediate: true }
 );
 async function save() {
-  await s.api(s.base + "/im/webhooks/" + encodeURIComponent(target.value), "PUT", {
+  const saved = await s.api<V.ImWebhookConfig>(s.base + "/im/webhooks/" + encodeURIComponent(target.value), "PUT", {
     platform: platform.value,
     recipient: recipient.value,
     webhookUrl: url.value,
@@ -84,9 +85,7 @@ async function save() {
     ...(accessToken.value ? { accessToken: accessToken.value } : {}),
     ...(signingSecret.value ? { signingSecret: signingSecret.value } : {})
   });
-  accessToken.value = "";
-  signingSecret.value = "";
-  url.value = endpoints[platform.value];
+  showConfig(saved);
 }
 async function migrate() {
   const r = await s.api<V.LegacyV20MigrationResult>(s.base + "/migrations/v20-archive", "POST", {
@@ -198,7 +197,7 @@ const percent = (v: number) => (v * 100).toFixed(1) + "%";
           >{{ platform === "wecom" ? "AgentID" : "RobotCode" }}<input required v-model.trim="appId"
         /></label>
         <label
-          >应用访问令牌（同平台留空沿用）<input type="password" autocomplete="off" v-model.trim="accessToken"
+          >应用访问令牌（同地址留空沿用）<input type="password" autocomplete="off" v-model.trim="accessToken"
         /></label>
         <label>签名密钥（选填）<input type="password" autocomplete="off" v-model="signingSecret" /></label>
         <label class="vn-check"><input type="checkbox" v-model="enabled" />启用私聊</label

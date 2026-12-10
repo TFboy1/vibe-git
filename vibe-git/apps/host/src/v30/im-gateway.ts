@@ -6,6 +6,7 @@ import { specView } from "./spec.js";
 import type { Vault } from "./vault.js";
 
 export interface ImOptions {
+  localRelayOrigin?: string;
   transport?: typeof fetch;
   windowMs?: number;
   ttlMs?: number;
@@ -118,28 +119,33 @@ export class ImGateway {
     this.repo.onWorkflowEvent = undefined;
     await this.inFlight;
   }
-  configure(space: string, member: string, input: V.ImWebhookInput) {
-    this.repo.get("members", space, member);
-    const { platform, recipient, appId, webhookUrl, accessToken, signingSecret, enabled } = check(
-      V.ImWebhookInput,
-      input
-    );
+  private endpoint(platform: V.ImPlatform, webhookUrl: string) {
     let url: URL;
     try {
       url = new URL(webhookUrl);
     } catch {
       throw badRequest("私聊 API 地址无效");
     }
-    if (url.origin + url.pathname !== endpoints[platform] || url.username || url.password || url.hash)
+    const official = new URL(endpoints[platform]);
+    const localRelay = url.origin === this.options.localRelayOrigin &&
+      url.protocol === "http:" && ["127.0.0.1", "[::1]"].includes(url.hostname);
+    if ((!localRelay && url.origin !== official.origin) || url.pathname !== official.pathname || url.username || url.password || url.hash)
       throw badRequest("请使用该平台的单用户应用消息 API");
+    return url;
+  }
+  configure(space: string, member: string, input: V.ImWebhookInput) {
+    this.repo.get("members", space, member);
+    const { platform, recipient, appId, webhookUrl, accessToken, signingSecret, enabled } = check(V.ImWebhookInput, input);
+    const url = this.endpoint(platform, webhookUrl);
     if (
       !/^[a-zA-Z0-9_.-]{1,128}$/.test(recipient) ||
       (platform === "slack" && !/^[UD][A-Z0-9]+$/.test(recipient)) ||
       (platform === "feishu" && !recipient.startsWith("ou_"))
     )
       throw badRequest("需要单个用户的私聊 ID");
+    const config = this.repo.find("im_configs", space, member);
     const previous =
-      this.repo.find("im_configs", space, member)?.platform === platform
+      config?.platform === platform && (config.webhookUrl ?? endpoints[platform]) === url.origin + url.pathname
         ? (JSON.parse(this.vault.read(vaultId(space, member))) as { token?: string; signingSecret?: string })
         : undefined;
     const token =
@@ -162,6 +168,7 @@ export class ImGateway {
         memberId: member,
         platform,
         recipient,
+        webhookUrl: url.origin + url.pathname,
         enabled,
         ...(appId ? { appId } : {})
       });
@@ -272,12 +279,12 @@ export class ImGateway {
           );
     }
   }
-  redeem(token: string, authorize?: (space: string, member: string) => void): V.DeepLinkTarget {
+  redeem(token: string, authorize: (space: string, member: string) => void): V.DeepLinkTarget {
     return this.repo.atomic(() => {
       const digest = hash(token),
         row = this.repo.db.prepare("SELECT * FROM v30_tickets WHERE digest=?").get(digest);
       if (!row || row.consumedAt || Date.parse(String(row.expiresAt)) <= this.clock()) throw gone();
-      authorize?.(String(row.spaceId), String(row.memberId));
+      authorize(String(row.spaceId), String(row.memberId));
       const consumed = new Date(this.clock()).toISOString();
       if (
         !this.repo.db
@@ -370,7 +377,7 @@ export class ImGateway {
         else if (cfg.platform !== "wecom") headers.authorization = "Bearer " + token;
         const body = JSON.stringify(payload);
         if (signingSecret) headers["x-vibe-signature"] = createHmac("sha256", signingSecret).update(body).digest("hex");
-        const response = await (this.options.transport ?? fetch)(url, {
+        const response = await (this.options.transport ?? fetch)(this.endpoint(cfg.platform, url).href, {
           method: "POST",
           redirect: "error",
           headers,

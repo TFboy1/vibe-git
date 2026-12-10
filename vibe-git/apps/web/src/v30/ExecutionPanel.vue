@@ -131,7 +131,7 @@ function signal(t: V.WorkstreamTask, kind: V.TaskSignal["kind"]) {
         </p>
         <p v-for="a in t.ownershipApprovals">{{ s.name(a.memberId) }} · {{ a.paths.join("、") }} · {{ a.note }}</p>
         <form
-          v-if="t.status === 'BLOCKED' && t.completionEvidence.ownershipViolations.length"
+          v-if="s.data?.ownershipReviews.some(r => r.runId === run.id && r.taskId === t.id)"
           @submit.prevent="
             post('/tasks/' + encodeURIComponent(t.id) + '/approve-ownership', {
               headSha: t.completionEvidence!.headSha,
@@ -156,7 +156,7 @@ function signal(t: V.WorkstreamTask, kind: V.TaskSignal["kind"]) {
           报告致命阻塞
         </button>
         <button
-          v-if="t.completionEvidence"
+          v-if="t.completionEvidence && d.confirmableTaskIds.includes(t.id)"
           @click="
             post('/tasks/' + encodeURIComponent(t.id) + '/done', {
               headSha: t.completionEvidence.headSha,

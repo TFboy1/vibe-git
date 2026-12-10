@@ -1,8 +1,8 @@
 import { Type as T } from "@sinclair/typebox";
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { DatabaseSync } from "node:sqlite";
 import { v30 as V } from "@vibe-git/protocol";
-import { forbidden, unavailable } from "../domain/errors.js";
+import { DomainError, forbidden, unavailable } from "../domain/errors.js";
 import { check, type Repository } from "./repository.js";
 import { admin, policy, updatePolicy } from "./rbac.js";
 import { tokenAudit } from "./governance.js";
@@ -20,12 +20,28 @@ export function governanceRoutes(
 ) {
   const base = "/spaces/:spaceId",
     archives = base + "/migrations/v20-archive";
+  function setSession(q: FastifyRequest, reply: FastifyReply, space: string) {
+    reply.header("Set-Cookie", "vg30_" + space + "=" + token(q, space) +
+      "; Path=/api/v30; HttpOnly; SameSite=Strict" + (q.protocol === "https" ? "; Secure" : ""));
+  }
   app.post("/tickets/redeem", async (q, reply) => {
     reply.header("Cache-Control", "no-store");
-    return gateway.redeem(check(V.object({ ticket: V.str }), q.body).ticket, (space, member) => {
-      const credential = token(q, space);
-      if (credential && repo.authenticate(space, credential) !== member) throw forbidden("票据属于其他成员");
-    });
+    const { ticket, interactive } = check(V.object({ ticket: V.str, interactive: T.Optional(T.Literal(true)) }), q.body);
+    try {
+      const target = gateway.redeem(ticket, (space, member) => {
+        const credential = token(q, space);
+        if (!credential) throw forbidden("请使用收件人的空间凭证登录");
+        if (repo.authenticate(space, credential) !== member) throw forbidden("票据属于其他成员");
+      });
+      if (interactive && q.headers.authorization) setSession(q, reply, target.spaceId);
+      return target;
+    } catch (err) {
+      if (interactive && err instanceof DomainError) {
+        if (err.statusCode === 410) return { status: "gone", message: err.message };
+        if (err.statusCode === 403) return { status: "login_required", message: err.message };
+      }
+      throw err;
+    }
   });
   app.post<Path>(base + "/session", async (q, reply) => {
     const space = q.params.spaceId,
@@ -33,15 +49,7 @@ export function governanceRoutes(
     if (!q.headers.authorization) throw forbidden("请输入本人空间凭证");
     repo.authenticate(space, credential);
     reply.header("Cache-Control", "no-store");
-    reply.header(
-      "Set-Cookie",
-      "vg30_" +
-        space +
-        "=" +
-        credential +
-        "; Path=/api/v30; HttpOnly; SameSite=Strict" +
-        (q.protocol === "https" ? "; Secure" : "")
-    );
+    setSession(q, reply, space);
     return { spaceId: space };
   });
   app.get<Path>(base + "/im/deliveries/:deliveryId", async (q) => {

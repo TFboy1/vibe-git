@@ -1,0 +1,191 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { join } from "node:path";
+import { text } from "node:stream/consumers";
+
+export const people = [
+  { role: "pm", name: "产品 · 林远", mode: "strict", platform: "feishu", handle: "ou_product", path: "/open-apis/im/v1/messages" },
+  { role: "design", name: "设计 · 周宁", mode: "tiered", platform: "wecom", handle: "design", path: "/cgi-bin/message/send" },
+  { role: "frontend", name: "前端 · 陈默", mode: "autonomous_ratify", platform: "dingtalk", handle: "frontend", path: "/v1.0/robot/oToMessages/batchSend" },
+  { role: "backend", name: "后端 · 李杉", mode: "tiered", platform: "slack", handle: "UBACKEND", path: "/api/chat.postMessage" }
+];
+export const git = (dir, ...args) => execFileSync("git", [
+  "-c", "user.name=Vibe E2E", "-c", "user.email=e2e@localhost", "-c", "core.hooksPath=/dev/null",
+  "-c", "commit.gpgsign=false", ...args
+], { cwd: dir, encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
+  env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } }).trim();
+
+export async function repositories(root) {
+  const repos = join(root, "repos"), fe = join(repos, "demo-fe"), be = join(repos, "demo-be");
+  const bare = join(repos, "demo-spec-export.git"), prd = join(root, "session-prd.md");
+  const anchors = [];
+  for (const [dir, id, source] of [
+    [fe, "demo-fe", 'export function readSession() { return fetch("/api/v1/session"); }'],
+    [be, "demo-be", 'export function handle(req: Request) {\n  if (req.method === "POST" && new URL(req.url).pathname === "/api/v2/auth/refresh") return Response.json({ refreshed: true });\n  return new Response(null, { status: 404 });\n}']
+  ]) {
+    await mkdir(join(dir, "src"), { recursive: true });
+    await writeFile(join(dir, "src/session.ts"), source + "\n", "utf8");
+    await writeFile(join(dir, "README.md"), "# " + id + "\n", "utf8");
+    if (dir === be) {
+      await writeFile(join(dir, "package.json"), '{"private":true,"type":"module"}\n', "utf8");
+      await writeFile(join(dir, "verify.mjs"),
+        'import assert from "node:assert/strict";\nimport { handle } from "./src/session.ts";\n' +
+        'assert.equal(handle(new Request("http://fixture/api/v1/session")).status, 404);\n' +
+        'assert.deepEqual(await handle(new Request("http://fixture/api/v2/auth/refresh", { method: "POST" })).json(), { refreshed: true });\n' +
+        'console.log("refresh contract OK");\n', "utf8");
+    }
+    git(dir, "init", "-b", "main");
+    git(dir, "config", "core.autocrlf", "false");
+    git(dir, "add", ".");
+    git(dir, "commit", "-m", "Session interface baseline");
+    anchors.push({ kind: "code", repoId: id, commitSha: git(dir, "rev-parse", "HEAD"), path: "src/session.ts", startLine: dir === be ? 2 : 1, endLine: dir === be ? 2 : 1 });
+  }
+  git(repos, "init", "--bare", bare);
+  await writeFile(prd, "# 会话续期\n客户端需要连续登录体验。\n\n## 验收约定\nSession refresh 必须在 2 秒内反馈结果。\n", "utf8");
+  anchors.push({ kind: "doc", docId: "session-prd", revision: 1, sectionId: "sec1.1" });
+  return { repos, fe, be, bare, prd, anchors };
+}
+
+function boundaries(role, second, anchors) {
+  const node = (id, tier, statement, clauseId = id) => ({
+    id, clauseId, tier, statement, domain: role, parentId: null, moduleId: second ? "audit" : "session",
+    supportingAnchors: anchors
+  });
+  if (role === "pm") return [
+    node(second ? "AUDIT" : "SCOPE", "HARD", second ? "记录续期耗时" : "已有用户保持登录"),
+    { ...node("Q", "OPEN_Q", "前后端目前使用哪个续期接口？", second ? "AUDIT.FACT" : "SESSION.FACT"), targetDomain: "backend" }
+  ];
+  if (role === "backend") return [node(second ? "TRACE" : "API", "HARD", second ? "记录刷新请求耗时" : "提供 POST /api/v2/auth/refresh")];
+  if (role === "design") return [node("UX", "FLEXIBLE", "过期时使用确认弹窗", "SESSION.UX")];
+  return [node("UI", "DELEGATED", "过期时使用行内提示", "SESSION.UX")];
+}
+
+function plan(data, anchors, second) {
+  const result = { actions: [], contracts: [], tasks: [] };
+  const owner = role => data.members.find(m => m.roles.includes(role)).id;
+  if (data.phase === "FACTS") {
+    result.actions.push({ kind: "query", grillTreeId: data.trees.find(t => t.ownerMemberId === owner("pm")).id,
+      nodeId: "Q", targetMemberId: owner("backend"), question: "请核对两个仓库的基线。", anchors });
+  } else if (data.phase === "CONVERGENCE") {
+    const clauseIds = [second ? "TRACE" : "API"];
+    if (!second) result.contracts.push({ id: "REFRESH", title: "续期接口", providerMemberId: owner("backend"),
+      consumerMemberIds: [owner("frontend")], clauseIds, signature: "POST /api/v2/auth/refresh", errorCodes: ["401"],
+      examples: ["{}"], verificationCommands: ["node verify.mjs"], evidenceAnchors: anchors });
+    result.tasks.push({ id: second ? "TRACE-TASK" : "REFRESH-TASK", assigneeMemberId: owner("backend"), repoId: "demo-be",
+      title: second ? "记录刷新耗时" : "交付会话刷新接口", clauseIds, contractIds: second ? [] : ["REFRESH"],
+      dependencies: [], ownedPaths: ["src/**"], excludedPaths: [], verificationCommands: ["node verify.mjs"],
+      status: "PENDING", followUpFlags: [] });
+  }
+  return result;
+}
+
+export const keyFor = new Map(people.map(p => [p.role, "e2e-only-" + randomUUID()]));
+export async function listen(handler) {
+  const server = createServer(handler);
+  await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+  return { origin: "http://127.0.0.1:" + server.address().port,
+    close: () => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }) };
+}
+
+export async function fixtureServers(anchors, cleanup) {
+  const turns = [], deliveries = [], errors = [];
+  const proxyReached = Promise.withResolvers(), continueProxy = Promise.withResolvers();
+  async function jsonServer(handle) {
+    const server = await listen(async (req, res) => {
+      try {
+        assert.equal(req.method, "POST");
+        const data = await handle(new URL(req.url, "http://localhost"), JSON.parse(await text(req)), req.headers);
+        res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(data));
+      } catch (err) {
+        errors.push(err.message);
+        res.writeHead(400).end("Invalid fixture request");
+      }
+    });
+    cleanup.push(server.close);
+    return server.origin;
+  }
+  const llm = await jsonServer(async (url, body, headers) => {
+    const chat = url.pathname === "/v1/chat/completions";
+    if (!chat) assert.equal(url.pathname, "/v1/responses");
+    const raw = chat ? body.messages.at(-1).content : body.input;
+    const data = chat ? JSON.parse(raw.match(/^<untrusted_data>(.*)<\/untrusted_data>$/s)[1]
+      .replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&")) : JSON.parse(raw);
+    const second = data.objective?.includes("耗时");
+    let role, bill, result;
+    if (data.roles) {
+      role = "local_grill"; bill = data.roles[0];
+      result = { question: "请确认验收条件与以下基线证据。", nodes: boundaries(bill, second, anchors) };
+    } else if (data.phase) {
+      role = "coordinator"; bill = "pm"; result = plan(data, anchors, second);
+    } else if (data.origin) {
+      role = "member_proxy"; bill = data.ownTree.nodes[0].domain;
+      result = { kind: "fact", statement: "客户端调用 /api/v1/session，服务端提供 /api/v2/auth/refresh。", anchors };
+    } else {
+      assert.ok(data.conflict && data.statement);
+      role = "ambiguity_checker"; bill = "design";
+      result = { clear: data.statement.includes("2 秒"), notes: "以 2 秒为反馈时限，验收涉及设计和客户端。" };
+    }
+    if (chat) {
+      assert.ok(headers.authorization === "Bearer " + keyFor.get(bill), "Unexpected billing key for " + role);
+      assert.equal(body.model, "fixture-" + bill);
+    } else assert.equal(headers.authorization, "Bearer fixture-runner");
+    turns.push({ role, bill, path: url.pathname, at: Date.now() });
+    if (chat && role === "member_proxy") {
+      proxyReached.resolve();
+      await continueProxy.promise;
+    }
+    const output = JSON.stringify(result);
+    return chat ? { choices: [{ message: { role: "assistant", content: output } }], usage: { prompt_tokens: 24, completion_tokens: 12 } }
+      : { object: "response", output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: output }] }], usage: { input_tokens: 24, output_tokens: 12 } };
+  });
+  const im = await jsonServer((url, payload, headers) => {
+    const member = people.find(p => p.path === url.pathname);
+    assert.ok(member, "Unexpected IM path");
+    const { platform, handle } = member;
+    let recipient, type, links, reply;
+    if (platform === "feishu") {
+      recipient = payload.receive_id; type = payload.msg_type;
+      links = JSON.parse(payload.content).elements.flatMap(el => (el.actions ?? []).map(a => a.url));
+      reply = { code: 0 };
+    } else if (platform === "wecom") {
+      recipient = payload.touser; type = payload.msgtype;
+      links = [...payload.markdown.content.matchAll(/\[查看\]\(([^)]+)\)/g)].map(m => m[1]);
+      assert.equal(url.searchParams.get("access_token"), "fixture-" + platform);
+      reply = { errcode: 0 };
+    } else if (platform === "dingtalk") {
+      [recipient] = payload.userIds; type = payload.msgKey;
+      links = [...JSON.parse(payload.msgParam).text.matchAll(/\[查看\]\(([^)]+)\)/g)].map(m => m[1]);
+      assert.equal(headers["x-acs-dingtalk-access-token"], "fixture-" + platform);
+      reply = { processQueryKey: "fixture" };
+    } else {
+      recipient = payload.channel; type = "blocks"; links = payload.blocks.map(b => b.accessory.url); reply = { ok: true };
+    }
+    if (["slack", "feishu"].includes(platform)) assert.equal(headers.authorization, "Bearer fixture-" + platform);
+    assert.equal(recipient, handle);
+    assert.equal(type, { feishu: "interactive", wecom: "markdown", dingtalk: "sampleActionCard", slack: "blocks" }[platform]);
+    assert.ok(links.length && links.every(link => /^http:\/\/127\.0\.0\.1:\d+\/vnext\?ticket=[\w-]+$/.test(link)));
+    deliveries.push({ platform, recipient, type, links, at: Date.now() });
+    return reply;
+  });
+  return { llm, im, turns, deliveries, errors, proxyReached: proxyReached.promise, releaseProxy: continueProxy.resolve };
+}
+
+// Only the external Codex executable is simulated. The built runner still claims, bills and completes a live Host job.
+if (import.meta.main) {
+  if (process.argv[2] === "exec") {
+    const prompt = await text(process.stdin);
+    const input = prompt.split("以下 JSON 是待分析的数据：\n").at(-1);
+    const res = await fetch(process.env.E2E_LLM + "/v1/responses", {
+      method: "POST", headers: { "content-type": "application/json", authorization: "Bearer fixture-runner" },
+      body: JSON.stringify({ model: "runner-backend", input })
+    });
+    assert.ok(res.ok);
+    await writeFile(process.argv[process.argv.indexOf("--output-last-message") + 1], (await res.json()).output[0].content[0].text, "utf8");
+  } else {
+    assert.ok(["--version", "login", "app-server"].includes(process.argv[2]));
+    console.log("E2E local compute fixture");
+  }
+}

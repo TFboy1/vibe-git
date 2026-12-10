@@ -36,7 +36,7 @@ const profile = (role: V.DomainRole) => ({
   ownedModuleIds: [],
   defaultDelegationMode: "tiered"
 });
-async function fixture() {
+async function fixture(localRelayOrigin?: string) {
   const dir = mkdtempSync(join(tmpdir(), "vg30-govern-")),
     db = openDatabase(":memory:"),
     repo = new Repository(db, dir),
@@ -103,6 +103,7 @@ async function fixture() {
           clock: () => clock,
           ttlMs: 60000,
           publicOrigin: "https://vibe.example",
+          ...(localRelayOrigin ? { localRelayOrigin } : {}),
           transport: async (url, init) => {
             const platform = platforms.find((p) => String(url).startsWith(endpoints[p]))!;
             http.push({
@@ -221,6 +222,16 @@ async function fixture() {
 }
 const links = (payload: unknown) =>
   JSON.stringify(payload).match(/https:\/\/vibe\.example\/vnext\?ticket=[A-Za-z0-9_-]+/g) ?? [];
+it("回环中继绑定固定平台路径，跨地址配置需要独立凭证", async () => {
+  const relay = "http://127.0.0.1:31881", f = await fixture(relay);
+  const path = f.base + "/im/webhooks/" + f.pm.id;
+  const input = { platform: "feishu", recipient: "ou_product", enabled: true,
+    webhookUrl: relay + new URL(endpoints.feishu).pathname };
+  await f.api("PUT", path, f.pm.token, input, 400);
+  expect((await f.api("PUT", path, f.pm.token, { ...input, accessToken: "relay-test" })).webhookUrl).toBe(input.webhookUrl);
+  await f.api("PUT", path, f.pm.token, input);
+  await f.api("PUT", path, f.pm.token, { ...input, webhookUrl: relay + "/other", accessToken: "relay-test" }, 400);
+});
 it("六个并行 Run 中协商静默，四平台按收件人与 Run 聚合，票据单用且过期失效", async () => {
   const f = await fixture(),
     runs = await Promise.all(Array.from({ length: 6 }, () => f.run()));
@@ -282,6 +293,8 @@ it("六个并行 Run 中协商静默，四平台按收件人与 Run 聚合，票
   const stored = f.db.prepare("SELECT * FROM v30_tickets WHERE digest=?").get(hash(ticket))!;
   expect(JSON.stringify(stored)).not.toContain(ticket);
   const owner = f.users.find((m) => m.id === stored.memberId)!;
+  expect(await f.api("POST", "/tickets/redeem", "", { ticket, interactive: true })).toMatchObject({ status: "login_required" });
+  await f.api("POST", "/tickets/redeem", "", { ticket }, 403);
   await f.api("POST", "/tickets/redeem", f.users.find((m) => m !== owner)!.token, { ticket }, 403);
   expect(await f.api("POST", "/tickets/redeem", owner.token, { ticket })).toEqual({
     spaceId: f.space,
@@ -290,6 +303,7 @@ it("六个并行 Run 中协商静默，四平台按收件人与 Run 聚合，票
     targetId: stored.targetId
   });
   await f.api("POST", "/tickets/redeem", owner.token, { ticket }, 410);
+  expect(await f.api("POST", "/tickets/redeem", "", { ticket, interactive: true })).toMatchObject({ status: "gone" });
   f.advance(60000);
   await f.api(
     "POST",
@@ -523,6 +537,10 @@ it("跨租户凭证不能访问读写入口，角色限制覆盖旧路由", asyn
     { platform: "slack", recipient: "CCHANNEL", webhookUrl: endpoints.slack, enabled: true, accessToken: "test" },
     400
   );
+  await f.api("PUT", f.base + "/im/webhooks/" + f.be.id, f.pm.token, {
+    platform: "slack", recipient: "UQA5", webhookUrl: "http://127.0.0.1:8080/api/chat.postMessage",
+    enabled: true, accessToken: "test"
+  }, 400);
 });
 it("只读归档覆盖历史实体，源快照不变，REST 与 CLI 共享幂等结果", async () => {
   const f = await fixture(),

@@ -82,6 +82,15 @@ export function executionRoutes(
   app.post<Path>(space + "/runners/heartbeat", async (q) =>
     d.heartbeat(me(q), check(V.object({ runnerId: V.str }), q.body).runnerId)
   );
+  app.post<Path>(space + "/runners/disconnect", async (q) => {
+    const member = me(q);
+    const { runnerId } = check(V.object({ runnerId: V.str }), q.body);
+    // Member-scoped, idempotent release. A disconnected session cannot receive new claims.
+    repo.db.prepare("DELETE FROM v30_local_runners WHERE scope=? AND id=? AND json_extract(data,'$.memberId')=?")
+      .run(member.spaceId, runnerId, member.id);
+    d.tick();
+    return { ok: true };
+  });
   app.post<Path>(base + "/jobs/claim", async (q) => {
     const { member, run } = session(q);
     const job = repo.atomic(() => d.claim(member, run, check(V.RunnerJobClaim, q.body)));
