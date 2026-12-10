@@ -157,6 +157,8 @@ export class FeishuBridge {
         } as const;
         c[flag[field]] = !!value;
       }
+      // Persist the requested long connection with its credentials so a restart can resume it.
+      if (enabled && c.connectionMode === "long_connection") c.enabled = true;
       return this.store(c);
     });
   }
@@ -175,9 +177,10 @@ export class FeishuBridge {
   }
   disconnect(space: string) {
     this.stopSocket(space);
+    this.clients.delete(space);
     return this.store({ ...this.config(space), enabled: false, status: "disconnected" });
   }
-  async connect(space: string) {
+  async connect(space: string, onTested?: (result: Awaited<ReturnType<FeishuApi["test"]>>) => void) {
     const old = this.connections.get(space);
     if (old) return old;
     const c = this.config(space);
@@ -198,8 +201,9 @@ export class FeishuBridge {
       return this.store({ ...current, status: state });
     };
     const pending: Promise<V.FeishuBridgeConfig> = Promise.resolve().then(async () => {
-      await this.test(space);
+      const result = await this.test(space);
       if (this.connections.get(space) !== pending || this.closing) throw invalidState("连接已取消");
+      onTested?.(result);
       if (c.connectionMode === "long_connection") {
         const ws = this.factory({
           appId: c.appId,

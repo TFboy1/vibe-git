@@ -1,6 +1,7 @@
 import { ImGateway, type ImOptions } from "./im-gateway.js";
 import { FeishuBridge } from "./feishu-bridge.js";
 import type { WsFactory } from "./feishu-client.js";
+import type { RegisterApp } from "./feishu-register.js";
 import { feishuRoutes } from "./feishu-routes.js";
 import { governanceRoutes } from "./governance-routes.js";
 import { authorize, policy, updatePolicy } from "./rbac.js";
@@ -58,7 +59,8 @@ export async function routes(
   embedding?: EmbeddingAdapter,
   imOptions?: ImOptions,
   legacyDb?: DatabaseSync,
-  wsFactory?: WsFactory
+  wsFactory?: WsFactory,
+  registerApp?: RegisterApp
 ) {
   const vault = new Vault(repo, dir),
     gateway = new ImGateway(repo,vault,imOptions),
@@ -94,7 +96,7 @@ export async function routes(
     authorize(repo, member, q.method, q.routeOptions.url ?? "", q.body);
     return member;
   };
-  await feishuRoutes(app, feishu, me);
+  await feishuRoutes(app, feishu, me, registerApp);
   governanceRoutes(app, repo, legacyDb, gateway, me, token);
   const mirrorPath = spacePath + "/mirrors/:repoId";
   app.get<Path>(spacePath + "/mirrors", async (q) => repo.list("repo_mirrors", me(q).spaceId));
@@ -199,8 +201,10 @@ export async function routes(
     })
   );
   app.post("/spaces", async (q, reply) => {
-    const data = check(V.object({ name: V.str, profile, rbacEnabled:T.Optional(T.Boolean()) }), q.body);
+    const data = check(V.object({ name: V.str, profile, rbacEnabled:T.Optional(T.Boolean()), ifEmpty:T.Optional(T.Boolean()) }), q.body);
     return repo.atomic(() => {
+      if (data.ifEmpty && repo.db.prepare("SELECT 1 FROM v30_spaces LIMIT 1").get())
+        throw invalidState("Host 已有空间，请在网页「我的资料与 AI 算力」领取管理员的 VIBE_GIT_TOKEN 再运行");
       const id = uid(),
         space = repo.put("spaces", "", id, { id, name: data.name, createdAt: now() });
       const joined=join(q,reply,space,data.profile);

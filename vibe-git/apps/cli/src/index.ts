@@ -42,6 +42,7 @@ function usage(): string {
   vibe-git compute status | use codex | use api <模型名> [Base-URL] | test
   vibe-git project list | switch <项目目录>
   vibe-git start [--no-open]    一键启动（或复用）vNext 控制面并打开浏览器
+  vibe-git feishu setup [--space <spaceId>] [--lark] [--no-open]    扫码接入飞书机器人
   vibe-git open [--legacy]      打开工作台（自动连接或启动 vNext；--legacy 打开旧版面板）
   vibe-git mcp                  启动本地 stdio MCP 服务
   vibe-git v30 runner           连接本人本机算力
@@ -220,13 +221,19 @@ async function bootstrap(): Promise<{ config: ClientConfig; data: V20BootstrapPa
 }
 
 function openUrl(url: string): void {
-  if (process.platform === "win32") spawn("cmd", ["/c", "start", "", url], { windowsHide: true, detached: true, stdio: "ignore" }).unref();
-  else if (process.platform === "darwin") spawn("open", [url], { detached: true, stdio: "ignore" }).unref();
-  else spawn("xdg-open", [url], { detached: true, stdio: "ignore" }).unref();
+  const windows = process.platform === "win32";
+  const child = spawn(windows ? "rundll32.exe" : process.platform === "darwin" ? "open" : "xdg-open",
+    windows ? ["url.dll,FileProtocolHandler", url] : [url], { windowsHide: true, detached: true, stdio: "ignore" });
+  child.once("error", () => console.error("无法启动默认浏览器，请手动打开链接"));
+  child.unref();
 }
 
 async function main(): Promise<void> {
   const [group, action, third, fourth] = args;
+  if (group === "feishu" && action === "setup") {
+    await (await import("./v30-feishu-cli.js")).feishuSetup(args.slice(2), openUrl);
+    return;
+  }
   if (group === "start" || group === "vnext") {
     const { ensureVNextHost } = await import("./v30-launch.js");
     const launched = await ensureVNextHost();

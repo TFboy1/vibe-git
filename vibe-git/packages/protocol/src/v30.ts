@@ -282,6 +282,19 @@ export const FeishuBridgeConfig = object({
 export type FeishuBridgeConfig = Static<typeof FeishuBridgeConfig>;
 export const FeishuChatSummary = object({ chatId: str, name: str, description: optional(str) });
 export type FeishuChatSummary = Static<typeof FeishuChatSummary>;
+export const feishuTenantScopes = [
+  "im:message", "im:message:send_as_bot", "im:message.p2p_msg:readonly",
+  "im:message.group_at_msg:readonly", "im:chat:readonly", "contact:user.base:readonly"
+];
+export const FeishuDomain = choice("feishu", "lark");
+export const FeishuRegisterSession = object({
+  sessionId: str, spaceId: str, domain: FeishuDomain,
+  status: choice("starting", "awaiting_scan", "polling", "slow_down", "completed", "failed", "cancelled", "expired"),
+  url: optional(str), qrSvg: optional(str), expireIn: optional(count), expiresAt: optional(str),
+  botName: optional(str), botOpenId: optional(str), boundOpenId: optional(str),
+  connected: optional(T.Boolean()), chats: optional(T.Array(FeishuChatSummary)), error: optional(str)
+});
+export type FeishuRegisterSession = Static<typeof FeishuRegisterSession>;
 export const FeishuRunThread = object({ runId: str, spaceId: str, chatId: str, rootMessageId: str, threadId: optional(str), createdAt: str });
 export type FeishuRunThread = Static<typeof FeishuRunThread>;
 export const FeishuRelayEnvelope = object({

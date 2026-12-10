@@ -109,10 +109,28 @@ const frame = protobuf.parse(`syntax="proto2"; message Header {required string k
   repeated Header headers=5;optional bytes payload=8;}`).root.lookupType("Frame");
 export async function fakeFeishu() {
   const messages = [], requests = [], historyMessages = [], secret = "fake-"+randomUUID(), token = randomUUID();
+  const codes = new Map();
   const socket = new WebSocketServer({noServer:true});
   const server = createServer(async (req,res) => {
-    const url = new URL(req.url,"http://localhost"), raw = await text(req), body = raw ? JSON.parse(raw) : {};
+    const url = new URL(req.url,"http://localhost"), raw = await text(req);
     requests.push(url.pathname);
+    if (url.pathname === "/oauth/v1/app/registration") {
+      const fields = new URLSearchParams(raw);
+      let data;
+      if (fields.get("action") === "begin") {
+        assert.equal(fields.get("request_user_info"), "open_id");
+        const device = randomUUID(), user = randomUUID();
+        codes.set(device, { user, confirmed: false });
+        data = { device_code: device, verification_uri_complete: "https://accounts.feishu.cn/activate?user_code=" + user, expires_in: 600, interval: 1 };
+      } else {
+        const code = codes.get(fields.get("device_code"));
+        data = code?.confirmed ? { client_id: "cli_fe15800000000001", client_secret: secret, user_info: { open_id: "ou_pm", tenant_brand: "feishu" } }
+          : { error: code ? "authorization_pending" : "expired_token" };
+      }
+      res.writeHead(data.error ? 400 : 200, { "content-type": "application/json" }).end(JSON.stringify(data));
+      return;
+    }
+    const body = raw ? JSON.parse(raw) : {};
     let result = {code:0};
     if (url.pathname === "/callback/ws/endpoint") {
       if (body.AppSecret !== secret) result.code=1;
@@ -148,6 +166,12 @@ export async function fakeFeishu() {
     [...socket.clients][0].send(frame.encode({seq:1,log:1,service:1,method:1,headers,payload:Buffer.from(JSON.stringify(body))}).finish());
   }
   return {origin:"http://127.0.0.1:"+server.address().port,secret,requests,messages,historyMessages,send,
+    confirmScan(url) {
+      const user = new URL(url).searchParams.get("user_code");
+      const code = [...codes.values()].find(c => c.user === user);
+      assert.ok(code, "QR belongs to an issued device code");
+      code.confirmed = true;
+    },
     close: async()=>{for(const ws of socket.clients) ws.terminate();socket.close();await new Promise(resolve=>{server.close(resolve);server.closeAllConnections();});}};
 }
 export async function fixtureServers(anchors, cleanup) {
@@ -233,6 +257,26 @@ export async function fixtureServers(anchors, cleanup) {
   return { llm, im, turns, deliveries, errors, proxyReached: proxyReached.promise, releaseProxy: continueProxy.resolve };
 }
 
+// Preloaded only in the E2E Host. Exercise the installed registerApp and WSClient with local wire responses.
+if (process.env.E2E_FEISHU_ORIGIN && !import.meta.main) {
+  const { defaultHttpInstance } = await import("@larksuiteoapi/node-sdk");
+  defaultHttpInstance.interceptors.request.use(config => {
+    const url = new URL(config.url);
+    assert.ok(["accounts.feishu.cn", "accounts.larksuite.com", "open.feishu.cn", "open.larksuite.com"].includes(url.hostname));
+    config.url = process.env.E2E_FEISHU_ORIGIN + url.pathname + url.search;
+    config.proxy = false;
+    return config;
+  });
+  const native = globalThis.fetch;
+  globalThis.fetch = (input, init) => {
+    const url = new URL(input);
+    if (["open.feishu.cn", "open.larksuite.com"].includes(url.hostname))
+      return native(process.env.E2E_FEISHU_ORIGIN + url.pathname + url.search, init);
+    if (url.origin === "https://api.openai.com") return native(process.env.E2E_LLM + url.pathname, init);
+    assert.ok(["127.0.0.1", "localhost", "[::1]"].includes(url.hostname), "Expected an offline Host request");
+    return native(input, init);
+  };
+}
 // Only the external Codex executable is simulated. The built runner still claims, bills and completes a live Host job.
 if (import.meta.main) {
   if (process.argv[2] === "exec") {

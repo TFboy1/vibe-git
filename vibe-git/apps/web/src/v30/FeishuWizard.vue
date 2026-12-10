@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from "vue";
-import type { v30 as V } from "@vibe-git/protocol";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { v30 as V } from "@vibe-git/protocol";
 import Icon from "../components/Icon.vue";
 import { useVNext } from "./store";
 const emit = defineEmits<{ finish: [] }>();
@@ -19,16 +19,17 @@ const group = ref(""),
   busy = ref(false),
   error = ref(""),
   feedback = ref(""),
-  binding = ref(""),
-  canManage = ref(true);
-const scopes = [
-  "im:message",
-  "im:message:send_as_bot",
-  "im:message.p2p_msg:readonly",
-  "im:message.group_at_msg:readonly",
-  "im:chat:readonly",
-  "contact:user.base:readonly"
-];
+  binding = ref("");
+const canManage = computed(() => !s.data || s.data.canManageFeishu);
+const session = ref<V.FeishuRegisterSession>();
+const domain = ref<V.FeishuRegisterSession["domain"]>("feishu");
+const pending = computed(() => !!session.value && ["starting", "awaiting_scan", "polling", "slow_down"].includes(session.value.status));
+const clock = ref(Date.now());
+const remaining = computed(() => {
+  const seconds = Math.max(0, Math.ceil((Date.parse(session.value?.expiresAt ?? "") - clock.value) / 1000));
+  return Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+});
+let disposed = false, reading = false;
 const steps = ["应用与权限", "事件接入", "凭证与启动"];
 const url = (suffix: string) => location.origin + "/api/v30/feishu/" + suffix;
 const api = <T,>(path: string, method: "GET" | "POST" | "PUT" = "GET", body?: object) =>
@@ -54,41 +55,89 @@ async function copy(value: string) {
   }
 }
 const refresh = async () => {
-  config.value = await api<V.FeishuBridgeConfig>("config");
+  const c = await api<V.FeishuBridgeConfig>("config");
+  if (!disposed && c.spaceId === s.spaceId) config.value = c;
+  return c;
 };
+async function loadConfig(fetchGroups: boolean) {
+  const c = await refresh();
+  if (disposed || c.spaceId !== s.spaceId) return;
+  mode.value = c.connectionMode;
+  appId.value = c.appId;
+  origin.value = c.apiBaseUrl ?? "";
+  group.value = c.agentRelayChatId ?? "";
+  external.value = c.allowExternalAgentReplies;
+  if (fetchGroups && c.status === "connected") {
+    const result = await api<{ chats: V.FeishuChatSummary[] }>("test", "POST");
+    if (c.spaceId === s.spaceId) groups.value = result.chats;
+  }
+}
 watch(
   () => s.data?.space.id,
   async (id) => {
-    if (!id || !s.data) return;
-    canManage.value = s.data.canManageFeishu;
+    session.value = config.value = undefined;
+    groups.value = [];
+    appSecret.value = token.value = encrypt.value = binding.value = error.value = feedback.value = "";
+    if (!id) return;
     if (!canManage.value) {
       step.value = 3;
-      error.value = "飞书接入由空间管理员配置。已有机器人时，你可以绑定自己的身份。";
       return;
     }
     try {
-      await refresh();
-      const c = config.value!;
-      mode.value = c.connectionMode;
-      appId.value = c.appId;
-      origin.value = c.apiBaseUrl ?? "";
-      group.value = c.agentRelayChatId ?? "";
-      external.value = c.allowExternalAgentReplies;
-      if (c.status === "connected") {
-        groups.value = (await api<{ chats: V.FeishuChatSummary[] }>("test", "POST")).chats;
-        step.value = 3;
-      }
+      await loadConfig(true);
     } catch (e) {
-      error.value = (e as Error).message;
-      if (error.value.includes("管理员")) canManage.value = false;
+      if (id === s.spaceId) error.value = (e as Error).message;
     }
   },
   { immediate: true }
 );
+async function accept(state: V.FeishuRegisterSession) {
+  if (disposed || state.spaceId !== s.spaceId) return;
+  clock.value = Date.now();
+  session.value = state;
+  if (state.status === "completed") {
+    groups.value = state.chats ?? [];
+    await loadConfig(false);
+  } else if (state.status === "failed") await loadConfig(false);
+}
+async function register() {
+  if (!s.data) {
+    const { space } = await s.api<{ space: V.Space }>("/spaces", "POST", {
+      name: "我的协作空间",
+      profile: { displayName: "空间管理员", kind: "stakeholder", roles: ["pm"], ownedModuleIds: [], defaultDelegationMode: "tiered" }
+    });
+    await s.init(space.id);
+  }
+  await accept(await api("register/start", "POST", { domain: domain.value }));
+}
+async function poll() {
+  const current = session.value;
+  if (!current || !pending.value || reading || busy.value) return;
+  reading = true;
+  try {
+    const state = await api<V.FeishuRegisterSession>("register/" + current.sessionId);
+    if (session.value === current && !busy.value) {
+      error.value = "";
+      await accept(state);
+    }
+  } catch (e) {
+    if (session.value === current) error.value = (e as Error).message;
+  } finally {
+    reading = false;
+  }
+}
+watch(() => s.feishuConnected, (event) => {
+  if (!event || event.spaceId !== s.spaceId || !canManage.value) return;
+  if (session.value?.sessionId === event.sessionId) void poll();
+  else if (!busy.value) void loadConfig(true).catch(e => { error.value = e.message; });
+});
+const qrTimer = setInterval(() => {
+  if (pending.value) { clock.value = Date.now(); void poll(); }
+}, 1000);
 const timer = setInterval(() => {
-  if (config.value?.enabled && !busy.value) void refresh().catch(() => {});
+  if (config.value?.enabled && !busy.value && !pending.value) void refresh().catch(() => {});
 }, 10000);
-onBeforeUnmount(() => clearInterval(timer));
+onBeforeUnmount(() => { disposed = true; clearInterval(qrTimer); clearInterval(timer); });
 async function start() {
   const body = {
     appId: appId.value.trim(),
@@ -120,10 +169,74 @@ async function saveGroup() {
 </script>
 <template>
   <section>
-    <div class="vn-guide-intro">
-      <h1>在飞书里用，三步接入</h1>
-      <p>把机器人接到这个空间，团队就可以在飞书里讨论和签收。</p>
+    <div v-if="config?.status === 'connected' && !pending" class="vn-guide-body fs-connected">
+      <div class="fs-success"><Icon name="check" :size="26" /></div>
+      <h1 role="status">已连接 · {{ config.botName }}</h1>
+      <p>完成！现在直接在飞书里给机器人发句话就能开始协作。</p>
+      <p v-if="session?.boundOpenId" class="fs-bound"><Icon name="link" :size="16" />已自动绑定你的飞书账号</p>
+      <div class="fs-relay">
+        <label>Agent 协商专用群（让 Agent 在飞书话题里互通）
+          <select v-model="group" :disabled="busy" @change="action(saveGroup)">
+            <option value="">暂不开启话题同步</option>
+            <option v-for="c in groups" :key="c.chatId" :value="c.chatId">{{ c.name }}</option>
+          </select>
+        </label>
+        <label class="vn-check"><input type="checkbox" v-model="external" :disabled="busy || !group"
+          @change="action(saveGroup)" />允许外部飞书 Agent 机器人回帖参战</label>
+        <p v-if="external"><small>将受信任的 Agent 加入专用群。作业待答时，Host 也会读取该话题的回复。</small></p>
+      </div>
+      <button class="primary" @click="emit('finish')">返回工作区 <Icon name="arrow" /></button>
     </div>
+    <template v-else-if="canManage">
+      <div class="vn-guide-intro">
+        <p class="fs-method">扫码一键接入（推荐，30 秒搞定）</p>
+        <h1>手机飞书扫一扫，自动创建并接入</h1>
+        <p>自动开启机器人、预填全部所需权限与事件，扫码确认后自动连接长连接，无需手动复制 App ID / Secret。</p>
+      </div>
+      <div class="vn-guide-body">
+        <template v-if="pending && session">
+          <div class="fs-scan">
+            <div v-if="session.qrSvg" class="fs-qr" role="img" aria-label="飞书扫码授权二维码" v-html="session.qrSvg"></div>
+            <div>
+              <h2 role="status">{{ session.url ? '等待飞书扫码确认…' : session.status === 'starting' ? '正在获取授权码…' : '正在连接机器人…' }}</h2>
+              <p v-if="session.url && session.expiresAt">二维码将在 <strong class="fs-countdown">{{ remaining }}</strong> 后过期</p>
+              <p v-if="session.status === 'slow_down'">飞书已延长确认间隔，正在等待授权结果。</p>
+              <a v-if="session.url" class="fs-open" :href="session.url" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">
+                在浏览器中打开确认页 <Icon name="external" :size="16" />
+              </a>
+              <div class="fs-actions">
+                <button :disabled="busy" @click="action(async () => accept(await api('register/' + session!.sessionId + '/cancel', 'POST')))">取消</button>
+                <button :disabled="busy" @click="action(register)">重新生成</button>
+              </div>
+            </div>
+          </div>
+        </template>
+        <template v-else>
+          <label class="fs-domain">授权平台
+            <select v-model="domain" :disabled="busy"><option value="feishu">飞书（国内）</option><option value="lark">Lark（海外）</option></select>
+          </label>
+          <p v-if="!s.data">接入后，你将在「我的协作空间」中使用机器人。</p>
+          <p v-if="session?.status === 'expired'" role="status">二维码已过期，请重新生成。</p>
+          <p v-else-if="session?.status === 'cancelled'" role="status">已取消本次扫码授权。</p>
+          <p v-else-if="session?.error" class="vn-error" role="alert">{{ session.error }}</p>
+          <button class="primary" :disabled="busy" @click="action(register)">
+            <Icon name="send" :size="17" />{{ busy ? '正在处理…' : session ? '重新生成' : '生成飞书扫码授权' }}
+          </button>
+        </template>
+      </div>
+    </template>
+    <p v-else>飞书接入由空间管理员配置。已有机器人时，你可以绑定自己的身份。</p>
+    <details v-if="config?.enabled || !canManage" class="fs-details">
+      <summary>已有网页身份？绑定到飞书</summary>
+      <p>首次私聊机器人时发送此口令，即可沿用本人的算力和团队角色。口令十分钟内有效。</p>
+      <button @click="action(async () => {
+        binding = (await api<{ command: string }>('link', 'POST')).command;
+        await copy(binding);
+      })">复制我的绑定口令</button>
+      <code v-if="binding">{{ binding }}</code>
+    </details>
+    <details class="fs-details">
+    <summary>已有飞书应用或需要 HTTP 回调？手动配置</summary>
     <nav class="vn-guide-steps" aria-label="飞书引导步骤">
       <button
         v-for="(title, i) in steps"
@@ -141,11 +254,11 @@ async function saveGroup() {
         <a href="https://open.feishu.cn/app" target="_blank" rel="noopener noreferrer">打开飞书开发者后台 ↗</a>
         <h3>在「权限管理」添加以下权限</h3>
         <ul class="vn-scopes">
-          <li v-for="scope in scopes">
+          <li v-for="scope in V.feishuTenantScopes" :key="scope">
             <code>{{ scope }}</code>
           </li>
         </ul>
-        <button @click="copy(scopes.join('\n'))"><Icon name="copy" />复制权限清单</button>
+        <button @click="copy(V.feishuTenantScopes.join('\n'))"><Icon name="copy" />复制权限清单</button>
         <footer><button class="primary" @click="step = 2">下一步 · 选择接入方式</button></footer></template
       >
       <template v-else-if="step === 2"
@@ -217,58 +330,36 @@ async function saveGroup() {
               @click="
                 action(async () => {
                   config = await api('disconnect', 'POST');
+                  session = undefined;
                 })
               "
             >
               断开连接
             </button>
           </form>
-          <div v-if="config?.status === 'connected'" class="vn-relay">
-            <strong class="vn-connected" role="status">已连接 · {{ config.botName }}</strong>
-            <label
-              >Agent 协商专用群（让 Agent 在飞书话题里互通，可选）
-              <select v-model="group" :disabled="busy" @change="action(saveGroup)">
-                <option value="">暂不开启话题同步</option>
-                <option v-for="c in groups" :value="c.chatId">{{ c.name }}</option>
-              </select></label
-            >
-            <label class="vn-check"
-              ><input
-                type="checkbox"
-                v-model="external"
-                :disabled="busy || !group"
-                @change="action(saveGroup)"
-              />允许外部飞书 Agent 机器人回帖参战</label
-            >
-            <p v-if="external">
-              <small
-                >将受信任的 Agent 加入专用群。普通消息回调可能过滤机器人发言，Host
-                会在作业待答时读取该话题。</small
-              >
-            </p>
-            <p>完成！现在在飞书给机器人发句话就能直接开始协作。</p>
-          </div>
           <p v-if="config?.lastError" role="status">{{ config.lastError }}</p>
-          <details v-if="config?.enabled || !canManage">
-            <summary>已有网页身份？绑定到飞书</summary>
-            <p>首次私聊机器人时发送此口令，即可沿用本人的算力和团队角色。口令十分钟内有效。</p>
-            <button
-              @click="
-                action(async () => {
-                  binding = (await api<{ command: string }>('link', 'POST')).command;
-                  await copy(binding);
-                })
-              "
-            >
-              复制我的绑定口令
-            </button>
-            <code v-if="binding">{{ binding }}</code>
-          </details>
           <footer><button @click="emit('finish')">返回工作区</button></footer></template
         >
       </template>
-      <p v-if="feedback" role="status">{{ feedback }}</p>
-      <p v-if="error" class="vn-error" role="alert">{{ error }}</p>
     </div>
+    </details>
+    <p v-if="feedback" role="status">{{ feedback }}</p>
+    <p v-if="error" class="vn-error" role="alert">{{ error }}</p>
   </section>
 </template>
+<style scoped>
+.vn-guide-intro .fs-method { color: var(--vn-green); font-weight: 650; }
+.fs-domain { max-width: 210px; margin-bottom: 18px; }
+.fs-scan { display: flex; align-items: center; gap: clamp(16px, 4vw, 42px); flex-wrap: wrap; }
+.fs-qr { width: min(320px, 100%); padding: 5px; border: 1px solid var(--vn-line); border-radius: 10px; background: white; }
+.fs-qr :deep(svg) { display: block; width: 100%; height: auto; }
+.fs-countdown { font-variant-numeric: tabular-nums; }
+.fs-open, .fs-bound { display: inline-flex; gap: 6px; align-items: center; color: var(--vn-green); }
+.fs-open { padding: 7px 0; text-underline-offset: 3px; }
+.fs-actions { display: flex; gap: 8px; margin-top: 14px; }
+.fs-connected { margin-top: 30px; background: #f0f7f2; border-color: #b5d1bf; }
+.fs-success { display: grid; place-items: center; width: 46px; height: 46px; margin-bottom: 12px; border-radius: 50%; background: #d6eadc; color: #205a3e; }
+.fs-relay { max-width: 520px; margin: 16px 0 20px; border-top: 1px solid #cbded1; padding-top: 12px; }
+.fs-details { margin-top: 18px; }
+.fs-details > summary { padding: 6px 0; cursor: pointer; color: var(--vn-green); }
+</style>

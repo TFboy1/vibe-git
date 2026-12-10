@@ -2,30 +2,51 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { v30 as V } from "@vibe-git/protocol";
 import { badRequest } from "../domain/errors.js";
 import { FeishuBridge, configInput } from "./feishu-bridge.js";
+import { FeishuRegisterManager, registerInput, type RegisterApp } from "./feishu-register.js";
 import type { Path } from "./execution-routes.js";
 import { check } from "./repository.js";
 import { admin } from "./rbac.js";
 export async function feishuRoutes(
   app: FastifyInstance,
   bridge: FeishuBridge,
-  me: (q: FastifyRequest<Path>) => V.Member
+  me: (q: FastifyRequest<Path>) => V.Member,
+  registerApp?: RegisterApp
 ) {
+  const registration = new FeishuRegisterManager(bridge, registerApp);
+  app.addHook("onClose", async () => registration.close());
   const base = "/spaces/:spaceId/feishu",
-    manager = (q: FastifyRequest<Path>) => {
+    adminMember = (q: FastifyRequest<Path>) => {
       const m = me(q);
       admin(bridge.repo, m);
-      return m.spaceId;
-    };
+      return m;
+    },
+    manager = (q: FastifyRequest<Path>) => adminMember(q).spaceId;
+  const register = base + "/register";
+  app.post<Path>(register + "/start", async (q, reply) => {
+    reply.header("Cache-Control", "no-store");
+    return registration.start(adminMember(q), check(registerInput, q.body ?? {}));
+  });
+  app.get<Path>(register + "/:sessionId", async (q, reply) => {
+    reply.header("Cache-Control", "no-store");
+    return registration.get(manager(q), q.params.sessionId);
+  });
+  app.post<Path>(register + "/:sessionId/cancel", async (q) => registration.cancel(manager(q), q.params.sessionId));
   app.get<Path>(base + "/config", async (q) => bridge.config(manager(q)));
   app.put<Path>(base + "/config", async (q) => {
     const space = manager(q),
       input = check(configInput, q.body);
+    if (input.appId || input.appSecret !== undefined || input.connectionMode || input.apiBaseUrl || input.enabled === false)
+      registration.cancelPending(space);
     const saved = bridge.configure(space, input);
     return input.enabled ? bridge.connect(space) : saved;
   });
   app.post<Path>(base + "/test", async (q) => bridge.test(manager(q)));
   app.post<Path>(base + "/connect", async (q) => bridge.connect(manager(q)));
-  app.post<Path>(base + "/disconnect", async (q) => bridge.disconnect(manager(q)));
+  app.post<Path>(base + "/disconnect", async (q) => {
+    const space = manager(q);
+    registration.cancelPending(space);
+    return bridge.disconnect(space);
+  });
   app.post<Path>(base + "/link", async (q) => bridge.workflow.issueLink(me(q)));
   app.get<Path>(base + "/threads", async (q) => {
     const m = me(q),

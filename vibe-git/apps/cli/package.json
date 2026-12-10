@@ -15,6 +15,7 @@
   "dependencies": {
     "@deepseek-ai/dsh-host-directory-picker-native": "^0.1.0-rc.8",
     "@vibe-git/protocol": "0.1.0",
+    "qrcode": "^1.5.4",
     "ws": "^8.23.2"
   }
 }

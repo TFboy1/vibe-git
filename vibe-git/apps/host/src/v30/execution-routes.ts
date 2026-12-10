@@ -30,6 +30,7 @@ export type Path = {
     archiveId: string;
     taskId: string;
     jobId: string;
+    sessionId: string;
   };
   Querystring: { presence?: string; cursor?: string; revision?: string };
 };

@@ -69,6 +69,7 @@ export const useVNext = defineStore("v30", () => {
     busy = ref(false),
     live = ref(false);
   const grilling = ref(false);
+  const feishuConnected = ref<{ spaceId: string; sessionId: string }>();
   const inbox = ref<InboxItem[]>([]),
     onlineIds = ref<string[]>([]);
   const pendingLink = ref(""),
@@ -129,6 +130,7 @@ export const useVNext = defineStore("v30", () => {
       }
       if (event.cursor <= position) return;
       position = event.cursor;
+      if (event.kind === "feishu.connected") feishuConnected.value = { spaceId: id, sessionId: event.entityId };
       if (!timer)
         timer = setTimeout(() => {
           timer = undefined;
@@ -269,6 +271,7 @@ export const useVNext = defineStore("v30", () => {
   }
   const name = (id: string) => data.value?.members.find((m) => m.id === id)?.displayName ?? id;
   return {
+    feishuConnected,
     grilling,
     grill,
     inbox,

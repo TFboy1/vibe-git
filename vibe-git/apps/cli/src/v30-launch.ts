@@ -29,7 +29,7 @@ export function resolveVNextTarget(env: NodeJS.ProcessEnv = process.env): VNextT
   if (custom) {
     const parsed = new URL(custom);
     const port = parsed.port ? Number(parsed.port) : parsed.protocol === "https:" ? 443 : 80;
-    const isLocal = ["127.0.0.1", "localhost", "::1"].includes(parsed.hostname);
+    const isLocal = ["127.0.0.1", "localhost", "[::1]"].includes(parsed.hostname);
     return {
       probeBase: custom,
       displayBase: custom,

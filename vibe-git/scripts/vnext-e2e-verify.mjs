@@ -9,6 +9,8 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
+import jsQR from "jsqr";
+import { PNG } from "pngjs";
 import { fakeFeishu, fixtureServers, git, keyFor, listen, people, repositories } from "./vnext-e2e-fixtures.mjs";
 
 const project = resolve(import.meta.dirname, ".."), cli = join(project, "apps/cli/dist/index.js");
@@ -102,9 +104,11 @@ async function walkthrough() {
   const port = await listen((_q, r) => r.end());
   await port.close();
   const origin = port.origin, target = origin + "/vnext";
-  // Redirect the default external provider to the local HTTP fixture only inside this test Host.
-  const mockProvider = "const native=globalThis.fetch;globalThis.fetch=(url,init)=>native(String(url).replace('https://api.openai.com/v1/',process.env.E2E_LLM+'/v1/'),init)";
-  const host = start(["--import","data:text/javascript," + encodeURIComponent(mockProvider),join(project, "apps/host/dist/index.js")], project, {
+  const fsBot = await fakeFeishu();
+  cleanup.push(fsBot.close);
+  secrets.push(fsBot.secret);
+  const host = start(["--import",new URL("./vnext-e2e-fixtures.mjs", import.meta.url).href,join(project, "apps/host/dist/index.js")], project, {
+    E2E_FEISHU_ORIGIN: fsBot.origin,
     E2E_LLM: fx.llm, HOST: "127.0.0.1", PORT: new URL(origin).port, VIBE_GIT_DATA_DIR: join(root, "host"),
     VIBE_GIT_LOCAL_GIT_ROOT: repos.repos, VIBE_GIT_PUBLIC_ORIGIN: origin, VIBE_GIT_IM_LOCAL_ORIGIN: fx.im,
     VIBE_GIT_IM_WINDOW_MS: String(imWindowMs)
@@ -582,31 +586,42 @@ async function walkthrough() {
     " chat/completions + " + fx.turns.filter(t => t.path === "/v1/responses").length + " responses");
   await verifyFeishu();
   async function verifyFeishu() {
-  const fsBot=await fakeFeishu(); cleanup.push(fsBot.close);secrets.push(fsBot.secret);
-  const p=await newPage();await p.goto(target);
+  const p=await newPage(), externalRequests=[];
+  p.on("request", req => {
+    const url = new URL(req.url());
+    if (/^https?:$/.test(url.protocol) && url.origin !== origin) externalRequests.push(url.origin);
+  });
+  await p.goto(target);
   await p.getByRole("button",{name:/在飞书里用（团队推荐）/}).click();
-  await btn(p,"复制权限清单").click();
-  assert.match(await p.evaluate(()=>navigator.clipboard.readText()),/im:message:send_as_bot/);
-  await btn(p,"下一步 · 选择接入方式").click();
-  assert.ok(await p.getByRole("radio",{name:/长连接模式/}).isChecked());
-  await btn(p,"下一步 · 填入凭证").click();
-  await label(p,"你的名字").fill("飞书管理员");
-  const created=await mutate(p,btn(p,"创建并进入"),"/spaces");
-  const getFS=async(path)=>(await p.request.get(origin+"/api/v30/spaces/"+created.space.id+path)).json();
-  await label(p,"App ID").fill("cli_fe15800000000001");await label(p,"App Secret").fill(fsBot.secret);
-  await expand(p,"自定义飞书服务地址");await label(p,"OpenAPI 基址").fill(fsBot.origin);
-  await mutate(p,btn(p,"测试连接并启用"),"/connect");
+  const manual = p.locator("details").filter({has: p.locator("summary", {hasText:"手动配置"})}).first();
+  assert.equal(await manual.evaluate(el => el.open), false);
+  const started = await mutate(p, btn(p,"生成飞书扫码授权"), "/register/start");
+  const getFS=async(path)=>(await p.request.get(origin+"/api/v30/spaces/"+started.spaceId+path)).json();
+  const qr = p.getByRole("img", {name:"飞书扫码授权二维码"}).locator("svg");
+  await visible(qr);
+  assert.equal(await qr.getAttribute("shape-rendering"), "crispEdges");
+  const png = PNG.sync.read(await qr.screenshot());
+  const decoded = jsQR(new Uint8ClampedArray(png.data), png.width, png.height);
+  assert.equal(decoded?.data, started.url, "Rendered QR decodes to the full SDK confirmation URL");
+  assert.equal(await p.getByRole("link", {name:"在浏览器中打开确认页"}).getAttribute("href"), decoded.data);
+  assert.equal(new URL(decoded.data).searchParams.get("name"), "Vibe-Git 协作助手");
+  assert.equal(new URL(decoded.data).searchParams.get("createOnly"), "true");
+  assert.ok(new URL(decoded.data).searchParams.get("addons"));
+  assert.deepEqual(externalRequests, []);
+  await shot(p,"10-feishu-qr-scan");
+  fsBot.confirmScan(decoded.data);
   await visible(p.getByText("已连接 · 共识助手",{exact:true}));
+  await visible(p.getByText("已自动绑定你的飞书账号", {exact:true}));
+  assert.ok(frames.some(f => f.page === p && f.kind === "feishu.connected" && f.entityId === started.sessionId));
+  assert.equal((await getFS("")).member.imHandles.feishu, "ou_pm");
+  assert.equal(await p.getByLabel(/Agent 协商专用群/).locator("option").count(), 3);
   await p.getByLabel(/Agent 协商专用群/).selectOption("oc_relay");
   await p.getByLabel("允许外部飞书 Agent 机器人回帖参战").check();
   await until(async()=>(await getFS("/feishu/config")).allowExternalAgentReplies,"relay enabled");
   await shot(p,"09-feishu-wizard");
-  await expand(p,"已有网页身份");
-  const link=await mutate(p,btn(p,"复制我的绑定口令"),"/link");
+  assert.equal(await manual.evaluate(el => el.open), false);
   function dm(text){ fsBot.send("im.message.receive_v1",{sender:{sender_type:"user",sender_id:{open_id:"ou_pm"}},
     message:{message_id:"om_"+crypto.randomUUID(),message_type:"text",chat_type:"p2p",content:JSON.stringify({text})}}); }
-  dm(link.command);
-  await until(()=>fsBot.messages.some(m=>m.content.text?.includes("已绑定")),"linked verified DM");
   dm("飞书话题测试");
   const card=await until(()=>fsBot.messages.find(m=>m.recipient==="ou_pm" && m.type==="interactive"),"grill in Feishu");
   const confirm=card.content.elements.flatMap(e=>e.actions??[]).find(b=>b.value.action==="grill_freeze");
@@ -625,14 +640,51 @@ async function walkthrough() {
   await until(async()=>(await getFS("/runs/"+value.runId)).messages.some(m=>m.kind==="QUERY_RESPONSE" && m.body==="已有用户保持登录"),"external Feishu agent result");
   assert.ok(fsBot.messages.every(m=>!m.recipient?.startsWith("ou_") || !JSON.stringify(m.content).includes("[VG-AGENT ")));
   assert.ok(fsBot.requests.includes("/callback/ws/endpoint"));
+  await expand(p,"手动配置");
+  await btn(p,"复制权限清单").click();
+  assert.match(await p.evaluate(()=>navigator.clipboard.readText()),/im:message:send_as_bot/);
+  await btn(p,"下一步 · 选择接入方式").click();
+  const longConnection=p.getByRole("radio",{name:/长连接模式/});
+  assert.ok(await longConnection.isChecked());
+  await expand(p,"HTTP 回调模式");
+  await p.getByRole("radio",{name:"使用 HTTP 回调"}).check();
+  assert.ok(await label(p,"Verification Token").isVisible());
+  for (const [caption,suffix] of [["复制事件地址","events"],["复制卡片地址","card-action"]]) {
+    await btn(p,caption).click();
+    assert.equal(await p.evaluate(()=>navigator.clipboard.readText()),origin+"/api/v30/feishu/"+suffix);
+  }
+  await longConnection.check();
+  await btn(p,"下一步 · 填入凭证").click();
+  assert.equal(await label(p,"App ID").inputValue(), "cli_fe15800000000001");
+  assert.equal(await label(p,"App Secret").inputValue(), "");
   await mutate(p,btn(p,"断开连接"),"/disconnect");
-  out("两条三步引导、真实 SDK 长连接、群选择、私聊两轮访谈、冻结与外部 Agent 话题回帖");
+  await mutate(p,btn(p,"测试连接并启用"),"/connect");
+  await visible(p.getByText("已连接 · 共识助手",{exact:true}));
+  assert.deepEqual(externalRequests, []);
+  const memberToken = await p.request.post(origin + "/api/v30/spaces/" + started.spaceId + "/me/cli-token");
+  assert.ok(memberToken.ok());
+  const command = start([cli, "feishu", "setup", "--space", started.spaceId, "--no-open"], project, {
+    VIBE_GIT_HOST: origin, VIBE_GIT_TOKEN: (await memberToken.json()).token
+  });
+  const exited = once(command.p, "exit");
+  command.p.disconnect();
+  const cliUrl = await until(() => {
+    if (command.p.exitCode !== null) throw Error("feishu setup: " + command.log());
+    return command.log().match(/https:\/\/accounts\.feishu\.cn\/activate\?[^\s]+/)?.[0];
+  }, "CLI authorization URL");
+  fsBot.confirmScan(cliUrl);
+  assert.equal((await bounded(exited, "CLI scan completion"))[0], 0, command.log());
+  assert.match(command.log(), /已连接 · 共识助手/);
+  assert.ok(!command.log().includes(fsBot.secret));
+  out("真实 SDK registerApp、浏览器 SVG 独立解码、零外部请求、扫码自动绑定、WebSocket 通知、长连接与两个分页群");
+  out("构建版 vibe-git feishu setup --no-open 复用 Host，以当前管理员身份扫码完成并正常退出");
+  out("折叠手动三步接入、HTTP 回调复制、凭证复用、私聊两轮访谈、冻结与外部 Agent 话题回帖");
   }
   await Promise.all(reads);
   assert.deepEqual(problems, []);
   assert.equal(await mcp.stop(), 0);
   await cp(shots, resolve(project, "../evidence/v30-e2e-screenshots"), { recursive: true });
-  out("Chrome " + browser.version() + "：9 张 1440×900 截图；console.error / pageerror / HTTP 5xx 均为 0");
+  out("Chrome " + browser.version() + "：10 张 1440×900 截图，console.error / pageerror / HTTP 5xx 均为 0");
 }
 
 try {

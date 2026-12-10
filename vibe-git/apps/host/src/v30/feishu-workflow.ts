@@ -74,6 +74,17 @@ export class FeishuWorkflow {
       .prepare("SELECT openId FROM v30_feishu_bindings WHERE spaceId=? AND appId=? AND memberId=?")
       .get(c.spaceId, c.appId, id)?.openId as string | undefined;
   }
+  // Both callers bind inside the transaction that consumes the authorization.
+  bindMember(space: string, appId: string, memberId: string, open: string) {
+    const member = this.repo.get("members", space, memberId);
+    const db = this.repo.db;
+    const rows = db.prepare(
+      "SELECT memberId,openId FROM v30_feishu_bindings WHERE spaceId=? AND appId=? AND (memberId=? OR openId=?)"
+    ).all(space, appId, memberId, open);
+    if (rows.some(row => row.memberId !== memberId || row.openId !== open)) throw invalidState("身份已有绑定");
+    if (!rows.length) db.prepare("INSERT INTO v30_feishu_bindings VALUES(?,?,?,?)").run(space, appId, open, memberId);
+    this.repo.put("members", space, memberId, { ...member, imHandles: { ...member.imHandles, feishu: open } });
+  }
   private sending = new Map<string, Promise<void>>();
   flushCard(c: V.FeishuBridgeConfig, target: string) {
     const key = c.spaceId + ":" + target;
@@ -398,10 +409,7 @@ export class FeishuWorkflow {
           .get(c.spaceId, key);
       const ticket = row && JSON.parse(String(row.data));
       if (!ticket || ticket.expires < Date.now()) throw forbidden("绑定口令已失效");
-      if (this.binding(c, open) || this.openId(c, ticket.memberId)) throw invalidState("身份已有绑定");
-      const m = this.repo.get("members", c.spaceId, ticket.memberId);
-      this.repo.db.prepare("INSERT INTO v30_feishu_bindings VALUES(?,?,?,?)").run(c.spaceId, c.appId, open, m.id);
-      this.repo.put("members", c.spaceId, m.id, { ...m, imHandles: { ...m.imHandles, feishu: open } });
+      this.bindMember(c.spaceId, c.appId, ticket.memberId, open);
       this.repo.db.prepare("DELETE FROM v30_feishu_events WHERE spaceId=? AND id=?").run(c.spaceId, key);
     });
   }

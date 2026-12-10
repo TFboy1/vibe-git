@@ -5,13 +5,16 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { v30 as V } from "@vibe-git/protocol";
+import QRCode from "qrcode";
 import type { EventBody, WsFactory } from "../src/v30/feishu-client.js";
+import type { RegisterApp } from "../src/v30/feishu-register.js";
 import { buildApp } from "../src/app.js";
 import { signCards } from "../src/v30/feishu-cards.js";
 
 const cleanup: (() => unknown)[] = [];
 afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
+  vi.restoreAllMocks();
 });
 type Wire = { id: string; recipient?: string; root?: string; content: EventBody };
 interface Fake {
@@ -51,7 +54,7 @@ const buttons = (content: EventBody): EventBody[] => [
   ...(content.elements ?? []).flatMap((e: EventBody) => [...(e.actions ?? []), ...buttons(e)]),
   ...(content.tag === "button" ? [content] : [])
 ];
-async function setup(scenario: "human" | "relay" = "human") {
+async function setup(scenario: "human" | "relay" = "human", register?: RegisterApp) {
   const fake: Fake = await (await import(fixtureUrl)).fakeFeishu();
   cleanup.push(fake.close);
   const dir = mkdtempSync(join(tmpdir(), "vg-feishu-")),
@@ -64,6 +67,7 @@ async function setup(scenario: "human" | "relay" = "human") {
     dataDir: dir,
     dbPath,
     backupDatabase: false,
+    ...(register ? { v30FeishuRegisterApp: register } : {}),
     v30FeishuWsFactory: (options) => {
       receiver = options.receive;
       return { close, start };
@@ -164,6 +168,199 @@ async function setup(scenario: "human" | "relay" = "human") {
     JSON.parse(String(db.prepare("SELECT data FROM v30_runs WHERE id=?").get(id)?.data));
   return { fake, app, space, member, cookie, call, db, config, push, card, click, run, close, start };
 }
+const qrUrl = "https://accounts.feishu.cn/activate?user_code=test";
+function redirectOpenApi(fake: Fake, origin = "https://open.feishu.cn") {
+  const native = fetch;
+  vi.spyOn(globalThis, "fetch").mockImplementation((url, init) => {
+    const u = new URL(String(url));
+    expect(u.origin).toBe(origin);
+    return native(fake.origin + u.pathname + u.search, init);
+  });
+}
+function deviceFlow(expireIn = 600) {
+  const scans: {
+    options: Parameters<RegisterApp>[0];
+    resolve: (result: Awaited<ReturnType<RegisterApp>>) => void;
+    reject: (reason: unknown) => void;
+  }[] = [];
+  const register: RegisterApp = options => new Promise((resolve, reject) => {
+    scans.push({ options, resolve, reject });
+    options.onQRCodeReady({ url: qrUrl, expireIn });
+  });
+  return { scans, register };
+}
+describe("飞书扫码接入", () => {
+  it("生成真实二维码，按租户域名连接，保留成员资料，数据库和 API 仅含加密凭证", async () => {
+    const { register, scans } = deviceFlow();
+    const f = await setup("human", register);
+    // A previously configured custom origin must never receive a newly issued app secret.
+    await f.config({ apiBaseUrl: "https://previous.example" });
+    redirectOpenApi(f.fake, "https://open.larksuite.com");
+    const appId = "cli_fe15800000000002";
+    const started = await f.call("/feishu/register/start", "POST", { appId, createOnly: false });
+    expect(V.conforms(V.FeishuRegisterSession, started)).toBe(true);
+    expect(started).toMatchObject({ spaceId: f.space.id, status: "awaiting_scan", domain: "feishu", url: qrUrl, expireIn: 600 });
+    expect(Date.parse(started.expiresAt)).toBeGreaterThan(Date.now() + 590000);
+    expect(started.qrSvg).toBe(await QRCode.toString(qrUrl, { type: "svg", margin: 4 }));
+    const scan = scans[0]!, path = "/feishu/register/" + started.sessionId;
+    expect(scan.options).toMatchObject({
+      appId, createOnly: false, domain: "accounts.feishu.cn",
+      appPreset: { name: "Vibe-Git 协作助手", desc: "跨职能 AI 需求对齐与共识签收助手" },
+      addons: { preset: false, scopes: { tenant: ["im:message", "im:message:send_as_bot", "im:message.p2p_msg:readonly",
+        "im:message.group_at_msg:readonly", "im:chat:readonly", "contact:user.base:readonly"] },
+        events: { items: { tenant: ["im.message.receive_v1"] } }, callbacks: { items: ["card.action.trigger"] } }
+    });
+    for (const status of ["slow_down", "polling"] as const) {
+      scan.options.onStatusChange!({ status });
+      expect((await f.call(path)).status).toBe(status);
+    }
+    scan.options.onStatusChange!({ status: "domain_switched" });
+    expect((await f.call(path)).domain).toBe("lark");
+    const updated = await f.app.inject({ url: "/api/v30/spaces/" + f.space.id + "/me", method: "PATCH",
+      headers: { cookie: f.cookie }, payload: { ...profile, displayName: "新名字", imHandles: { slack: "U123" } } });
+    expect(updated.statusCode).toBe(200);
+    scan.resolve({ client_id: appId, client_secret: f.fake.secret, user_info: { open_id: "ou_scanner", tenant_brand: "lark" } });
+    const done = await vi.waitFor(async () => {
+      const session = await f.call(path);
+      expect(session.status).toBe("completed");
+      return session;
+    });
+    expect(done).toMatchObject({ botName: "共识助手", botOpenId: "ou_host", boundOpenId: "ou_scanner", connected: true,
+      chats: [{ chatId: "oc_relay" }, { chatId: "oc_project" }] });
+    expect(done).not.toHaveProperty("url");
+    const config = await f.call("/feishu/config");
+    expect(config).toMatchObject({ appId, hasAppSecret: true, enabled: true, status: "connected",
+      connectionMode: "long_connection", apiBaseUrl: "https://open.larksuite.com" });
+    expect(f.start).toHaveBeenCalledOnce();
+    expect(f.fake.requests.filter(p => p.endsWith("/bot/v3/info/"))).toHaveLength(1);
+    expect(f.fake.requests.filter(p => p.endsWith("/chats"))).toHaveLength(2);
+    expect((await f.call("")).member).toEqual({ ...f.member, displayName: "新名字", imHandles: { slack: "U123", feishu: "ou_scanner" } });
+    expect(f.db.prepare("SELECT memberId FROM v30_feishu_bindings WHERE appId=? AND openId=?").get(appId, "ou_scanner")?.memberId).toBe(f.member.id);
+    expect(await f.call("/events")).toContainEqual(expect.objectContaining({ kind: "feishu.connected", entityId: done.sessionId }));
+    expect(f.db.prepare("SELECT ciphertext FROM v30_vault WHERE memberId=?").get("feishu:" + f.space.id + ":appSecret")?.ciphertext).toBeTruthy();
+    for (const { name } of f.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name GLOB 'v30_*'").all())
+      expect(JSON.stringify(f.db.prepare("SELECT * FROM " + name).all())).not.toContain(f.fake.secret);
+    expect(JSON.stringify([started, done, config])).not.toContain(f.fake.secret);
+  });
+  it("取消、替换和 Host 关闭都中止设备授权，忽略迟到的成功和状态回调", async () => {
+    const { scans, register } = deviceFlow(), f = await setup("human", register);
+    const start = () => f.call("/feishu/register/start", "POST", { domain: "lark", createOnly: true });
+    const first = await start(), second = await start();
+    expect(scans[0]!.options.signal!.aborted).toBe(true);
+    expect(scans[1]!.options).toMatchObject({ domain: "accounts.larksuite.com", createOnly: true });
+    const cancelled = "/feishu/register/" + second.sessionId;
+    expect((await f.call(cancelled + "/cancel", "POST")).status).toBe("cancelled");
+    for (const scan of scans) {
+      expect(scan.options.signal!.aborted).toBe(true);
+      scan.options.onStatusChange!({ status: "polling" });
+      scan.resolve({ client_id: "late", client_secret: "late-secret" });
+    }
+    expect((await f.call("/feishu/register/" + first.sessionId)).status).toBe("cancelled");
+    expect((await f.call(cancelled)).status).toBe("cancelled");
+    expect((await f.call("/feishu/config")).hasAppSecret).toBe(false);
+    expect(f.start).not.toHaveBeenCalled();
+    await start();
+    await f.app.close();
+    expect(scans[2]!.options.signal!.aborted).toBe(true);
+    scans[2]!.resolve({ client_id: "closed", client_secret: "closed-secret" });
+  });
+  it.each([["access_denied", "failed"], ["expired_token", "expired"], ["unknown", "failed"]])(
+    "将 SDK %s 转成安全的终态", async (code, status) => {
+      const { scans, register } = deviceFlow(), f = await setup("human", register);
+      const started = await f.call("/feishu/register/start", "POST");
+      scans[0]!.reject({ code, description: f.fake.secret });
+      const result = await f.call("/feishu/register/" + started.sessionId);
+      expect(result.status).toBe(status);
+      expect(JSON.stringify(result)).not.toContain(f.fake.secret);
+      expect(result).not.toHaveProperty("qrSvg");
+      expect(f.start).not.toHaveBeenCalled();
+    });
+  it("二维码到期主动中止仍在等待的 SDK", async () => {
+    const { scans, register } = deviceFlow(0), f = await setup("human", register);
+    const started = await f.call("/feishu/register/start", "POST");
+    await vi.waitFor(async () => expect((await f.call("/feishu/register/" + started.sessionId)).status).toBe("expired"));
+    expect(scans[0]!.options.signal!.aborted).toBe(true);
+  });
+  it("长连接失败时保留已加密的凭据以便重试，没有 open_id 时保持成员原样", async () => {
+    const { scans, register } = deviceFlow(), f = await setup("human", register);
+    redirectOpenApi(f.fake);
+    f.start.mockRejectedValueOnce(Error(f.fake.secret));
+    const started = await f.call("/feishu/register/start", "POST");
+    scans[0]!.resolve({ client_id: "cli_fe15800000000001", client_secret: f.fake.secret });
+    await vi.waitFor(async () => {
+      const result = await f.call("/feishu/register/" + started.sessionId);
+      expect(result.status).toBe("failed");
+      expect(JSON.stringify(result)).not.toContain(f.fake.secret);
+      expect(result).not.toHaveProperty("boundOpenId");
+    });
+    const config = await f.call("/feishu/config");
+    expect(config).toMatchObject({ enabled: true, hasAppSecret: true, status: "error" });
+    expect(JSON.stringify(config)).not.toContain(f.fake.secret);
+    expect((await f.call("")).member).toEqual(f.member);
+    expect((await f.call("/feishu/connect", "POST")).status).toBe("connected");
+    expect(scans).toHaveLength(1);
+  });
+  it("握手期间取消会关闭套接字，迟到握手不会发布连接成功", async () => {
+    const { scans, register } = deviceFlow(), f = await setup("human", register);
+    redirectOpenApi(f.fake);
+    let handshake!: () => void;
+    f.start.mockImplementationOnce(() => new Promise<void>(resolve => { handshake = resolve; }));
+    const started = await f.call("/feishu/register/start", "POST"), path = "/feishu/register/" + started.sessionId;
+    scans[0]!.resolve({ client_id: "cli_fe15800000000001", client_secret: f.fake.secret });
+    await vi.waitFor(() => expect(f.start).toHaveBeenCalledOnce());
+    await f.call(path + "/cancel", "POST");
+    expect(f.close).toHaveBeenCalledOnce();
+    handshake();
+    expect((await f.call(path)).status).toBe("cancelled");
+    expect(await f.call("/feishu/config")).toMatchObject({ enabled: false, status: "disconnected" });
+    expect((await f.call("/events")).some((e: EventBody) => e.kind === "feishu.connected")).toBe(false);
+  });
+  it("二维码准备较慢时先返回 starting，仍可获取并取消", async () => {
+    let notify!: Parameters<RegisterApp>[0]["onQRCodeReady"];
+    const f = await setup("human", options => new Promise((_resolve, reject) => {
+      notify = options.onQRCodeReady;
+      options.signal!.addEventListener("abort", () => reject({ code: "abort" }), { once: true });
+    }));
+    const started = await f.call("/feishu/register/start", "POST");
+    expect(started.status).toBe("starting");
+    notify({ url: qrUrl, expireIn: 60 });
+    const path = "/feishu/register/" + started.sessionId;
+    expect((await f.call(path)).status).toBe("awaiting_scan");
+    expect((await f.call(path + "/cancel", "POST")).status).toBe("cancelled");
+  });
+  it("拦截未认证、非管理员、跨空间访问和无效域名", async () => {
+    const { scans, register } = deviceFlow(), f = await setup("human", register);
+    await f.call("/rbac", "PUT", { rbacEnabled: true });
+    const base = "/api/v30/spaces/" + f.space.id;
+    const { invite } = await f.call("/invites", "POST");
+    const join = await f.app.inject({ method: "POST", url: base + "/join", payload: { invite, profile } });
+    const bad = await f.app.inject({ method: "POST", url: base + "/feishu/register/start", headers: { cookie: f.cookie }, payload: { domain: "https://other.example" } });
+    expect(bad.statusCode).toBe(400);
+    const started = await f.call("/feishu/register/start", "POST");
+    for (const headers of [{}, { cookie: String(join.headers["set-cookie"]).split(";")[0]! }]) {
+      for (const [suffix, method] of [["start", "POST"], [started.sessionId, "GET"], [started.sessionId + "/cancel", "POST"]] as const) {
+        expect((await f.app.inject({ url: base + "/feishu/register/" + suffix, method, headers })).statusCode).toBe(403);
+      }
+    }
+    const other = await f.app.inject({ url: "/api/v30/spaces", method: "POST", payload: { name: "另一个空间", profile } });
+    for (const method of ["GET", "POST"] as const) {
+      const url = "/api/v30/spaces/" + other.json().space.id + "/feishu/register/" + started.sessionId + (method === "POST" ? "/cancel" : "");
+      expect((await f.app.inject({ url, method, headers: { cookie: String(other.headers["set-cookie"]).split(";")[0]! } })).statusCode).toBe(404);
+    }
+    expect(scans).toHaveLength(1);
+    expect(scans[0]!.options.signal!.aborted).toBe(false);
+    await f.call("/rbac/" + join.json().member.id, "PUT", { role: "space_admin" });
+    await f.call("/rbac/" + f.member.id, "PUT", { role: "member" });
+    scans[0]!.resolve({ client_id: "cli_demoted", client_secret: f.fake.secret, user_info: { open_id: "ou_demoted" } });
+    const result = await f.app.inject({ url: base + "/feishu/register/" + started.sessionId,
+      headers: { cookie: String(join.headers["set-cookie"]).split(";")[0]! } });
+    expect(result.json()).toMatchObject({ status: "failed", error: "需要空间管理员权限" });
+    expect(f.db.prepare("SELECT * FROM v30_vault").all()).toHaveLength(0);
+    expect(f.db.prepare("SELECT * FROM v30_feishu_bindings").all()).toHaveLength(0);
+    const hidden = await f.app.inject({ url: "/api/v30/spaces", method: "POST", payload: { ifEmpty: true, name: "默认空间", profile } });
+    expect(hidden.statusCode).toBe(409);
+  });
+});
 describe("飞书双向协作", () => {
   it("分页群清单、缓存租户令牌、加密保存凭证；HTTP 验签解密和重复事件", async () => {
     const f = await setup(),
