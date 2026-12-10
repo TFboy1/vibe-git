@@ -2,115 +2,146 @@
 import { computed, ref } from "vue";
 import type { v30 as V } from "@vibe-git/protocol";
 import { useVNext } from "./store";
+import { roles, cardStatuses, checks, stops, cardNeedsMe, tiers } from "./labels";
 import EvidenceLink from "./EvidenceLink.vue";
 const p = defineProps<{ card: V.DecisionCard }>(),
-  s = useVNext(),
-  statement = ref(""),
+  s = useVNext();
+const statement = ref(p.card.customOptionD?.statement ?? ""),
   rationale = ref(""),
   selected = ref(p.card.recommendedOptionId);
 const id = computed(() => s.data!.member.id),
-  voters = computed(() => [...p.card.approverMemberIds, ...p.card.cosignerMemberIds]);
-const allowed = computed(
-  () => voters.value.includes(id.value) || (p.card.asyncBounceCount >= 2 && p.card.tieBreakerMemberId === id.value)
+  base = computed(() => s.runBase + "/cards/" + p.card.id);
+const canAct = computed(() => cardNeedsMe(p.card, id.value));
+const canChoose = computed(() => !p.card.approverMemberIds.length || p.card.approverMemberIds.includes(id.value));
+const summary = computed(() =>
+  p.card.summary
+    .split("\n")
+    .map((line) => stops[line as keyof typeof stops] ?? line)
+    .join("\n")
 );
-const base = computed(() => s.runBase + "/cards/" + p.card.id);
+const brief = computed(() =>
+  p.card.microSyncBriefMarkdown
+    ?.split("\n")
+    .filter((line) => !line.startsWith("证据：") && !line.startsWith("参与人："))
+    .map((line) =>
+      line
+        .replace(/^# /, "")
+        .replace(/^- (HARD|FLEXIBLE|DELEGATED|OPEN_Q) · /, (_, tier: V.EpistemicTier) => tiers[tier] + " · ")
+    )
+    .join("\n")
+);
 function action(action: string, text?: string) {
-  void s.act(() => s.api(base.value + "/decision", "POST", { action, text, rationale: rationale.value || undefined }));
+  const reason =
+    rationale.value.trim() || (action === "micro_sync" ? "提交讨论共识，未另填理由。" : "采纳所选方案，未另填理由。");
+  return s.act(() => s.api(base.value + "/decision", "POST", { action, text, rationale: reason }));
 }
 </script>
 <template>
-  <section class="vn-panel">
-    <small>领域决策卡 · {{ card.domain }} · {{ card.status }}</small>
-    <h3>{{ card.title }}</h3>
-    <p class="vn-verbatim">{{ card.summary }}</p>
-    <p>
-      主责 {{ card.approverMemberIds.map(s.name).join("、") || "共同裁决" }} · 共签
-      {{ card.cosignerMemberIds.map(s.name).join("、") || "无" }} · 仲裁 {{ s.name(card.tieBreakerMemberId) }}
-    </p>
-    <details>
-      <summary>原始证据</summary>
-      <p v-for="a in card.evidenceAnchors"><EvidenceLink :anchor="a" /></p>
-    </details>
-    <fieldset>
-      <legend>备选方案</legend>
-      <label v-for="o in card.options"
-        ><span
-          ><input
+  <section class="vn-panel vn-decision">
+    <div class="vn-eyebrow">
+      {{ roles[card.domain] }}决策 <span class="vn-badge">{{ cardStatuses[card.status] }}</span>
+    </div>
+    <h3>{{ card.title === card.clauseId ? "这项分歧，采用哪个方案？" : card.title }}</h3>
+    <p class="vn-verbatim">{{ summary }}</p>
+    <small
+      >主责 {{ card.approverMemberIds.map(s.name).join("、") || "共同裁决" }} · 共签
+      {{ card.cosignerMemberIds.map(s.name).join("、") || "无" }}</small
+    >
+    <details :open="card.status === 'OPEN'">
+      <summary>备选方案</summary>
+      <fieldset class="vn-options" aria-label="备选方案">
+        <label v-for="o in card.options" :key="o.id" class="vn-option">
+          <input
             type="radio"
             :name="card.id"
             :value="o.id"
             v-model="selected"
-            :disabled="!allowed || card.status !== 'OPEN'"
+            :disabled="!canAct || card.status !== 'OPEN'"
           />
-          {{ o.id }} · {{ o.label }}</span
-        ><small>{{ o.tradeOffs }}</small></label
-      >
-    </fieldset>
-    <pre v-if="card.microSyncBriefMarkdown" class="vn-verbatim">{{ card.microSyncBriefMarkdown }}</pre>
-    <article v-if="card.customOptionD">
-      <strong>方案 D · {{ card.customOptionD.checkStatus }}</strong>
-      <p>{{ card.customOptionD.statement }}</p>
-      <p>{{ card.customOptionD.ambiguityNotes }}</p>
-    </article>
-    <article v-if="card.selectedOutcome">
+          <span
+            ><strong>{{ o.id }} · {{ o.label }}</strong
+            ><small>{{ o.tradeOffs }}</small></span
+          >
+          <span v-if="o.id === card.recommendedOptionId" class="vn-badge success">推荐</span>
+        </label>
+      </fieldset>
+    </details>
+    <details>
+      <summary>原始证据</summary>
+      <small>{{ card.clauseId }} · 仲裁人 {{ s.name(card.tieBreakerMemberId) }}</small>
+      <p v-for="a in card.evidenceAnchors"><EvidenceLink :anchor="a" /></p>
+    </details>
+    <div v-if="card.selectedOutcome" class="vn-note">
       <strong>当前决议</strong>
       <p>{{ card.selectedOutcome.finalStatement }}</p>
       <small>已确认 {{ card.selectedOutcome.decidedByMemberIds.map(s.name).join("、") }}</small>
-    </article>
-    <template v-if="allowed && card.status !== 'RESOLVED'"
-      ><label>决策或反提理由<textarea v-model="rationale" /></label>
+    </div>
+    <template v-if="canAct">
+      <label v-if="card.status === 'AWAITING_COSIGN'">反提理由（驳回时必填）<input v-model="rationale" /></label>
+      <details v-else>
+        <summary>补充决策理由（选填）</summary>
+        <label>决策理由<input v-model="rationale" /></label>
+      </details>
       <button
-        v-if="card.status === 'OPEN' && (card.approverMemberIds.length ? card.approverMemberIds : voters).includes(id)"
-        :disabled="s.busy || !rationale.trim()"
+        v-if="canChoose && card.status === 'OPEN'"
+        class="primary"
+        :disabled="s.busy"
         @click="action('preset', selected)"
       >
-        采纳所选方案
+        采纳此方案
       </button>
-      <form
-        v-if="
-          card.status === 'OPEN' ||
-          (card.status === 'VALIDATING_CUSTOM_OPTION' &&
-            id === card.customOptionD?.authorMemberId &&
-            card.customOptionD.checkStatus !== 'checking')
-        "
-        @submit.prevent="s.act(() => s.api(base + '/custom', 'POST', { statement, rationale }))"
-      >
-        <label>自定义方案 D<textarea required v-model="statement" /></label
-        ><button :disabled="s.busy || !rationale.trim()">检查方案歧义</button>
-      </form>
-      <button
-        v-if="card.customOptionD?.checkStatus === 'clear' && card.customOptionD.authorMemberId === id"
-        :disabled="s.busy"
-        @click="action('confirm_d')"
-      >
-        确认方案 D 并通知影响方
-      </button>
-      <button
-        v-if="
-          card.status === 'VALIDATING_CUSTOM_OPTION' &&
-          card.customOptionD?.authorMemberId === id &&
-          card.customOptionD.checkStatus !== 'checking'
-        "
-        :disabled="s.busy"
-        @click="action('withdraw_d')"
-      >
-        撤回方案 D
-      </button>
-      <div
-        v-if="
-          card.status === 'AWAITING_COSIGN' &&
-          voters.includes(id) &&
-          !card.selectedOutcome?.decidedByMemberIds.includes(id)
-        "
-        class="vn-actions"
-      >
-        <button :disabled="s.busy" @click="action('agree')">共签此决议</button
-        ><button :disabled="s.busy || !rationale.trim()" @click="action('bounce')">驳回并说明理由</button>
+      <div v-if="card.status === 'AWAITING_COSIGN'" class="vn-actions">
+        <button class="primary" :disabled="s.busy" @click="action('agree')">同意并共签</button>
+        <button :disabled="s.busy || !rationale.trim()" @click="action('bounce')">驳回并说明理由</button>
       </div>
-      <form v-if="card.status === 'MICRO_SYNC_RECOMMENDED'" @submit.prevent="action('micro_sync', statement)">
-        <label>微对齐最终条款<textarea required v-model="statement" /></label
-        ><button :disabled="s.busy || !rationale.trim()">回录结论并请求确认</button>
-      </form></template
+    </template>
+    <details
+      v-if="(card.status === 'OPEN' && canAct) || card.customOptionD"
+      :open="card.status === 'VALIDATING_CUSTOM_OPTION'"
     >
+      <summary>自定义折中方案（方案 D）</summary>
+      <article v-if="card.customOptionD">
+        <strong>{{ checks[card.customOptionD.checkStatus] }}</strong>
+        <p>{{ card.customOptionD.statement }}</p>
+        <p>{{ card.customOptionD.ambiguityNotes }}</p>
+      </article>
+      <form
+        v-if="canAct && ['OPEN', 'VALIDATING_CUSTOM_OPTION'].includes(card.status)"
+        @submit.prevent="
+          s.act(() =>
+            s.api(base + '/custom', 'POST', {
+              statement,
+              rationale: rationale.trim() || '提出折中方案，未另填理由。'
+            })
+          )
+        "
+      >
+        <label
+          >我的折中方案<textarea required v-model.trim="statement" placeholder="写下你建议的做法和验收条件…" />
+        </label>
+        <button :disabled="s.busy">检查方案歧义</button>
+      </form>
+      <div class="vn-actions" v-if="canAct && card.status === 'VALIDATING_CUSTOM_OPTION'">
+        <button v-if="card.customOptionD?.checkStatus === 'clear'" class="primary" @click="action('confirm_d')">
+          确认方案 D 并通知影响方
+        </button>
+        <button @click="action('withdraw_d')">撤回方案 D</button>
+      </div>
+    </details>
+    <div v-if="brief" class="vn-note">
+      <pre class="vn-verbatim">{{ brief }}</pre>
+      <small
+        >参与人 ·
+        {{
+          [...new Set([...card.approverMemberIds, ...card.cosignerMemberIds, card.tieBreakerMemberId])]
+            .map(s.name)
+            .join("、")
+        }}</small
+      >
+      <form v-if="card.status === 'MICRO_SYNC_RECOMMENDED' && canAct" @submit.prevent="action('micro_sync', statement)">
+        <label>讨论后的共识<textarea required v-model.trim="statement" /></label
+        ><button class="primary" :disabled="s.busy">回录共识</button>
+      </form>
+    </div>
   </section>
 </template>

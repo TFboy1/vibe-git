@@ -7,10 +7,10 @@ import { join } from "node:path";
 import { text } from "node:stream/consumers";
 
 export const people = [
-  { role: "pm", name: "产品 · 林远", mode: "strict", platform: "feishu", handle: "ou_product", path: "/open-apis/im/v1/messages" },
-  { role: "design", name: "设计 · 周宁", mode: "tiered", platform: "wecom", handle: "design", path: "/cgi-bin/message/send" },
-  { role: "frontend", name: "前端 · 陈默", mode: "autonomous_ratify", platform: "dingtalk", handle: "frontend", path: "/v1.0/robot/oToMessages/batchSend" },
-  { role: "backend", name: "后端 · 李杉", mode: "tiered", platform: "slack", handle: "UBACKEND", path: "/api/chat.postMessage" }
+  { role: "pm", name: "林远", mode: "strict", platform: "feishu", handle: "ou_product", path: "/open-apis/im/v1/messages" },
+  { role: "design", name: "周宁", mode: "tiered", platform: "wecom", handle: "design", path: "/cgi-bin/message/send" },
+  { role: "frontend", name: "陈默", mode: "autonomous_ratify", platform: "dingtalk", handle: "frontend", path: "/v1.0/robot/oToMessages/batchSend" },
+  { role: "backend", name: "李杉", mode: "tiered", platform: "slack", handle: "UBACKEND", path: "/api/chat.postMessage" }
 ];
 export const git = (dir, ...args) => execFileSync("git", [
   "-c", "user.name=Vibe E2E", "-c", "user.email=e2e@localhost", "-c", "core.hooksPath=/dev/null",
@@ -66,6 +66,13 @@ function boundaries(role, second, anchors) {
 function plan(data, anchors, second) {
   const result = { actions: [], contracts: [], tasks: [] };
   const owner = role => data.members.find(m => m.roles.includes(role)).id;
+  if (data.objective === "确认发布窗口") {
+    if (data.phase === "FACTS") result.actions.push({
+      kind: "challenge", grillTreeId: data.trees[0].id, nodeId: "SCOPE", targetMemberId: owner("pm"),
+      question: "请你确认发布窗口。", anchors
+    });
+    return result;
+  }
   if (data.phase === "FACTS") {
     result.actions.push({ kind: "query", grillTreeId: data.trees.find(t => t.ownerMemberId === owner("pm")).id,
       nodeId: "Q", targetMemberId: owner("backend"), question: "请核对两个仓库的基线。", anchors });
@@ -130,7 +137,7 @@ export async function fixtureServers(anchors, cleanup) {
     }
     if (chat) {
       assert.ok(headers.authorization === "Bearer " + keyFor.get(bill), "Unexpected billing key for " + role);
-      assert.equal(body.model, "fixture-" + bill);
+      assert.equal(body.model, "gpt-4o-mini");
     } else assert.equal(headers.authorization, "Bearer fixture-runner");
     turns.push({ role, bill, path: url.pathname, at: Date.now() });
     if (chat && role === "member_proxy") {

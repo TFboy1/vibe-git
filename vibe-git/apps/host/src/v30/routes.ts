@@ -1,6 +1,6 @@
 import { ImGateway, type ImOptions } from "./im-gateway.js";
 import { governanceRoutes } from "./governance-routes.js";
-import { authorize, updatePolicy } from "./rbac.js";
+import { authorize, policy, updatePolicy } from "./rbac.js";
 import type { DatabaseSync } from "node:sqlite";
 import websocket from "@fastify/websocket";
 import { Type as T } from "@sinclair/typebox";
@@ -239,10 +239,12 @@ export async function routes(
   });
   app.get<Path>(spacePath, async (q) => {
     const m = me(q),
-      s = m.spaceId;
+      s = m.spaceId,
+      permissions = policy(repo, s);
     return {
       space: repo.get("spaces", "", s),
       member: m,
+      canEditRoles: !permissions.rbacEnabled || permissions.roles[m.id] === "space_admin",
       ownershipReviews: ownershipInbox(repo, m),
       members: repo.list("members", s),
       runs: repo.list("runs", s),
@@ -250,6 +252,7 @@ export async function routes(
       clauses: repo.list("clauses", s)
     };
   });
+  const presence = new Map<string, Map<import("ws").WebSocket, string>>();
   app.get<Path>(spacePath + "/events", async (q) => repo.events(me(q).spaceId, cursor(q)));
   app.get<Path>(
     spacePath + "/ws",
@@ -284,6 +287,21 @@ export async function routes(
         };
         sendBatch();
       };
+      if (q.query.presence === "1") {
+        const clients = presence.get(s) ?? new Map<import("ws").WebSocket, string>();
+        presence.set(s, clients);
+        clients.set(socket, me(q).id);
+        const broadcast = () => {
+          const message = JSON.stringify({ spaceId: s, kind: "presence", memberIds: [...new Set(clients.values())] });
+          for (const client of clients.keys()) if (client.readyState === 1) client.send(message);
+        };
+        broadcast();
+        socket.once("close", () => {
+          clients.delete(socket);
+          if (!clients.size) presence.delete(s);
+          broadcast();
+        });
+      }
       repo.bus.on(s, pump);
       socket.on("close", () => repo.bus.off(s, pump));
       pump();

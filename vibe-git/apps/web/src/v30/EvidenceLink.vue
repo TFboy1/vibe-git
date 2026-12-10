@@ -1,20 +1,9 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import type { v30 as V } from "@vibe-git/protocol";
+import { anchorLabel } from "./labels";
 const p = defineProps<{ anchor: V.FactAnchor; source?: boolean }>();
-const caption = computed(() => {
-  const a = p.anchor;
-  switch (a.kind) {
-    case "grill":
-      return "Grill · " + a.nodeId + " / " + a.grillTreeId.slice(0, 8);
-    case "clause":
-      return a.clauseId + " · r" + a.revision;
-    case "code":
-      return a.repoId + "@" + a.commitSha + ":" + a.path + ":L" + a.startLine + "-L" + a.endLine;
-    case "doc":
-      return a.docId + "@" + a.revision + "#" + a.sectionId;
-  }
-});
+const caption = computed(() => anchorLabel(p.anchor));
 const id = computed(() => "vn-fact-" + encodeURIComponent(JSON.stringify(p.anchor, Object.keys(p.anchor).sort())));
 function locate() {
   const el = document.getElementById(id.value);
@@ -26,6 +15,6 @@ function locate() {
 }
 </script>
 <template>
-  <code v-if="source" :id="id" tabindex="-1">{{ caption }}</code
-  ><a v-else :href="'#' + id" @click.prevent="locate">{{ caption }}</a>
+  <code v-if="source" :id="id" :title="anchor.kind === 'code' ? anchor.commitSha : undefined" tabindex="-1">{{ caption }}</code
+  ><a v-else :title="anchor.kind === 'code' ? anchor.commitSha : undefined" :href="'#' + id" @click.prevent="locate">{{ caption }}</a>
 </template>

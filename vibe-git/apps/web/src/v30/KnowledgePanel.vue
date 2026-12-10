@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from "vue";
 import type { v30 as V } from "@vibe-git/protocol";
+import { shortSha, anchorLabel } from "./labels";
 import { useVNext } from "./store";
 
+const repoForm = ref<HTMLDetailsElement>(), docForm = ref<HTMLDetailsElement>();
 const s = useVNext(),
   base = s.base;
 const mirrors = ref<V.RepositoryMirror[]>([]),
@@ -51,6 +53,7 @@ onMounted(async () => {
 });
 function edit(m?: V.RepositoryMirror) {
   editing.value = !!m;
+  if (repoForm.value) repoForm.value.open = !!m;
   Object.assign(
     form,
     empty(),
@@ -109,6 +112,7 @@ async function upload() {
   await s.api(base + "/docs", "POST", doc);
   sections.value = await s.api(docPath(doc.docId));
   await load();
+  if (docForm.value) docForm.value.open = false;
 }
 async function search() {
   const filter = repoId.value ? { repoId: repoId.value } : {};
@@ -133,10 +137,10 @@ async function search() {
 <template>
   <div class="vn-grid">
     <section class="vn-panel">
-      <h2>仓库镜像</h2>
+      <h3>代码仓库</h3>
       <article v-for="m in mirrors" :key="m.repoId">
         <strong>{{ m.repoId }}</strong> · {{ m.branch }}
-        <small>{{ m.commitSha || "等待首次同步" }}</small>
+        <small :title="m.commitSha ?? undefined">{{ m.commitSha ? shortSha(m.commitSha) : "等待首次同步" }}</small>
         <small v-if="m.webhookEnabled">Webhook · /api/v30{{ mirrorPath(m.repoId) }}/webhook</small>
         <div class="vn-actions">
           <button :disabled="s.busy" @click="s.act(() => sync(m.repoId))">同步</button
@@ -144,6 +148,7 @@ async function search() {
           ><button :disabled="s.busy" @click="s.act(() => remove(m.repoId))">删除</button>
         </div>
       </article>
+      <details ref="repoForm"><summary>{{ editing ? "编辑仓库" : "添加代码仓库" }}</summary>
       <form @submit.prevent="s.act(saveMirror)">
         <label>仓库标识<input v-model.trim="form.repoId" required :disabled="editing" /></label>
         <label
@@ -181,7 +186,7 @@ async function search() {
         </details>
         <button :disabled="s.busy">{{ editing ? "保存配置" : "添加并同步" }}</button>
         <button v-if="editing" type="button" @click="edit()">取消编辑</button>
-      </form>
+      </form></details>
     </section>
     <section class="vn-panel">
       <h2>PRD 与设计文档</h2>
@@ -202,13 +207,14 @@ async function search() {
         <summary>{{ sec.title }} · {{ sec.citation }}</summary>
         <p class="vn-verbatim" v-for="(p, i) in sec.paragraphs" :key="i">{{ p }}</p>
       </details>
+      <details ref="docForm"><summary>上传 PRD 文档</summary>
       <form @submit.prevent="s.act(upload)">
         <label>Markdown 文件<input type="file" accept=".md,.markdown,text/markdown" @change="readFile" /></label>
         <label>文档标识（沿用标识可新增修订）<input v-model.trim="doc.docId" required /></label>
         <label>标题<input v-model.trim="doc.title" required /></label
         ><label>Markdown 原文<textarea v-model="doc.markdown" required /></label>
         <button :disabled="s.busy">保存并索引</button>
-      </form>
+      </form></details>
     </section>
   </div>
   <section class="vn-panel">
@@ -239,10 +245,10 @@ async function search() {
     <article v-for="d in declarations" :key="d.citation + d.name">
       <strong>{{ d.name }}</strong
       ><code>{{ d.declaration }}</code
-      ><code>{{ d.citation }}</code>
+      ><code>{{ anchorLabel(d.anchor) }}</code>
     </article>
     <article v-for="(h, i) in hits" :key="i">
-      <code>{{ h.citation }}</code>
+      <code>{{ anchorLabel(h.anchor) }}</code>
       <p class="vn-verbatim">{{ h.snippet }}</p>
     </article>
     <small v-if="truncated">已达查询上限，请缩小目录范围。</small>
@@ -252,7 +258,7 @@ async function search() {
     <form @submit.prevent="s.act(() => s.api(base + '/git-export', 'PUT', config))">
       <label>目标 Git 仓库<input v-model.trim="config.remote" required /></label
       ><label>目标分支<input v-model.trim="config.branch" required /></label>
-      <label class="vn-check"><input v-model="config.autoExport" type="checkbox" />Run 冻结时自动导出</label>
+      <label class="vn-check"><input v-model="config.autoExport" type="checkbox" />议题冻结时自动导出</label>
       <div class="vn-actions">
         <button :disabled="s.busy">保存配置</button
         ><button
@@ -269,7 +275,7 @@ async function search() {
       </div>
     </form>
     <p v-if="exported" role="status">
-      {{ exported.changed ? "已导出" : "快照已是最新" }} · {{ exported.branch }} · {{ exported.commitSha }}
+      {{ exported.changed ? "已导出" : "快照已是最新" }} · {{ exported.branch }} · <span :title="exported.commitSha">{{ exported.commitSha && shortSha(exported.commitSha) }}</span>
     </p>
   </section>
 </template>

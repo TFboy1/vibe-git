@@ -1,40 +1,39 @@
 import { computed, nextTick, ref } from "vue";
+import { roles } from "./labels";
 import { defineStore } from "pinia";
 import type { v30 as V } from "@vibe-git/protocol";
 
-export const roles: V.DomainRole[] = ["pm", "design", "frontend", "backend", "mobile", "infra", "qa", "lead"];
-export const modes: V.DelegationMode[] = ["tiered", "strict", "autonomous_ratify"];
-export const tiers: V.EpistemicTier[] = ["HARD", "FLEXIBLE", "DELEGATED", "OPEN_Q"];
-export const statuses: Record<V.Run["status"], string> = {
-  GRILLING: "边界访谈",
-  NEGOTIATING: "协商中",
-  AWAITING_DECISIONS: "待拍板",
-  AWAITING_SIGNOFF: "待签收",
-  OVERLAP_BLOCKED: "重叠阻塞",
-  FROZEN_EXECUTING: "已冻结 · 执行中",
-  COMPLETED: "已完成",
-  ABORTED: "已中止"
-};
 type Verb = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 async function api<T>(path: string, method: Verb = "GET", body?: unknown, bearer?: string): Promise<T> {
   const res = await fetch("/api/v30" + path, {
     method,
     credentials: "same-origin",
-    headers:{...(bearer?{authorization:"Bearer "+bearer}:{}),...(body===undefined?{}:{"content-type":"application/json"})},
-    ...(body === undefined ? {} : {body: JSON.stringify(body)})
+    headers: {
+      ...(bearer ? { authorization: "Bearer " + bearer } : {}),
+      ...(body === undefined ? {} : { "content-type": "application/json" })
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) })
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error ?? "请求失败");
   return data;
 }
 export interface SpaceData {
-  ownershipReviews: {runId:string;taskId:string;title:string;headSha:string;paths:string[]}[];
+  canEditRoles: boolean;
+  ownershipReviews: { runId: string; taskId: string; title: string; headSha: string; paths: string[] }[];
   space: V.Space;
   member: V.Member;
   members: V.Member[];
   runs: V.Run[];
   ledger: V.DecisionLedgerEntry[];
   clauses: V.CanonicalClause[];
+}
+interface InboxItem {
+  runId: string;
+  asks: V.NegotiationMessage[];
+  cards: V.DecisionCard[];
+  signoff: string | null;
+  confirmableTaskIds: string[];
 }
 export interface Exchange {
   question: string;
@@ -43,7 +42,7 @@ export interface Exchange {
 }
 export interface RunData {
   confirmableTaskIds: string[];
-  jobs: Pick<V.NegotiationDispatchJob,"id"|"targetMemberId"|"billingMemberId"|"status"|"updatedAt">[];
+  jobs: Pick<V.NegotiationDispatchJob, "id" | "targetMemberId" | "billingMemberId" | "status" | "updatedAt">[];
   tasks: V.WorkstreamTask[];
   signals: V.TaskSignal[];
   run: V.Run;
@@ -67,7 +66,11 @@ export const useVNext = defineStore("v30", () => {
     error = ref(""),
     busy = ref(false),
     live = ref(false);
-  const pendingLink = ref(""), linkedDelivery = ref<V.ImDeliveryRecord>();
+  const grilling = ref(false);
+  const inbox = ref<InboxItem[]>([]),
+    onlineIds = ref<string[]>([]);
+  const pendingLink = ref(""),
+    linkedDelivery = ref<V.ImDeliveryRecord>();
   const base = computed(() => "/spaces/" + encodeURIComponent(spaceId.value)),
     runBase = computed(() => base.value + "/runs/" + encodeURIComponent(runId.value));
   let socket: WebSocket | undefined,
@@ -77,11 +80,13 @@ export const useVNext = defineStore("v30", () => {
   async function refresh() {
     const n = ++seq;
     if (!spaceId.value) return;
-    const [s, r] = await Promise.all([
+    const [s, r, items] = await Promise.all([
       api<SpaceData>(base.value),
-      runId.value ? api<RunData>(runBase.value) : undefined
+      runId.value ? api<RunData>(runBase.value) : undefined,
+      api<InboxItem[]>(base.value + "/inbox")
     ]);
     if (n === seq) {
+      inbox.value = items;
       data.value = s;
       detail.value = r;
     }
@@ -96,6 +101,7 @@ export const useVNext = defineStore("v30", () => {
       socket = undefined;
     }
     live.value = false;
+    onlineIds.value = [];
   }
   function connect() {
     const id = spaceId.value,
@@ -105,7 +111,8 @@ export const useVNext = defineStore("v30", () => {
           "/api/v30" +
           base.value +
           "/ws?cursor=" +
-          position
+          position +
+          "&presence=1"
       );
     socket = ws;
     ws.onopen = () => {
@@ -113,7 +120,12 @@ export const useVNext = defineStore("v30", () => {
     };
     ws.onmessage = (e) => {
       const event = JSON.parse(e.data);
-      if (spaceId.value !== id || event.spaceId !== id || event.cursor <= position) return;
+      if (spaceId.value !== id || event.spaceId !== id) return;
+      if (event.kind === "presence") {
+        onlineIds.value = event.memberIds;
+        return;
+      }
+      if (event.cursor <= position) return;
       position = event.cursor;
       if (!timer)
         timer = setTimeout(() => {
@@ -122,6 +134,7 @@ export const useVNext = defineStore("v30", () => {
         }, 50);
     };
     ws.onclose = () => {
+      onlineIds.value = [];
       live.value = false;
       if (spaceId.value === id) {
         clearTimeout(timer);
@@ -137,9 +150,10 @@ export const useVNext = defineStore("v30", () => {
     stop();
     timer = undefined;
     position = 0;
+    inbox.value = [];
     spaceId.value = id;
     runId.value = "";
-    linkedDelivery.value=undefined;
+    linkedDelivery.value = undefined;
     detail.value = undefined;
     data.value = undefined;
     if (id) {
@@ -151,6 +165,37 @@ export const useVNext = defineStore("v30", () => {
     runId.value = id;
     detail.value = undefined;
     await refresh();
+  }
+  async function grill(input: string, mode: "fast" | "full") {
+    const me = data.value!.member;
+    // Only interpret an explicit self-introduction on the untouched default profile.
+    const introduced = input.match(
+      /^(?:我是|我负责)(产品|设计|前端|后端|移动端|基建|测试|负责人)(?:开发|工程师|设计师)?(?=[，。！、,：:\s]|$)/
+    )?.[1];
+    const role = (Object.keys(roles) as V.DomainRole[]).find((key) => roles[key] === introduced);
+    if (
+      data.value!.canEditRoles &&
+      role &&
+      role !== "pm" &&
+      me.kind === "stakeholder" &&
+      me.roles.length === 1 &&
+      me.roles[0] === "pm" &&
+      !me.ownedModuleIds.length
+    ) {
+      await api(base.value + "/me", "PATCH", {
+        displayName: me.displayName,
+        roles: [role],
+        kind: ["frontend", "backend", "mobile", "infra"].includes(role) ? "code" : me.kind,
+        ownedModuleIds: me.ownedModuleIds,
+        defaultDelegationMode: me.defaultDelegationMode
+      });
+    }
+    grilling.value = true;
+    try {
+      return await api<Exchange>(runBase.value + "/grill", "POST", { input, mode });
+    } finally {
+      grilling.value = false;
+    }
   }
   function fail(e: unknown) {
     error.value = e instanceof Error ? e.message : String(e);
@@ -171,9 +216,11 @@ export const useVNext = defineStore("v30", () => {
   function focusTarget(kind: string, id: string) {
     const el = document.getElementById("vn-" + kind + "-" + id);
     if (!el) {
-      error.value = "此待办已更新，请查看当前 Run。";
+      error.value = "这项待办已更新，请查看当前议题。";
       return;
     }
+    for (let parent = el.parentElement; parent; parent = parent.parentElement)
+      if (parent instanceof HTMLDetailsElement) parent.open = true;
     el.scrollIntoView({ block: "center" });
     el.setAttribute("tabindex", "-1");
     el.focus({ preventScroll: true });
@@ -191,7 +238,10 @@ export const useVNext = defineStore("v30", () => {
   async function unlockLink(credential?: string) {
     if (!pendingLink.value) return;
     const target = await api<V.DeepLinkTarget | { status: "gone" | "login_required"; message: string }>(
-      "/tickets/redeem", "POST", { ticket: pendingLink.value, interactive: true }, credential
+      "/tickets/redeem",
+      "POST",
+      { ticket: pendingLink.value, interactive: true },
+      credential
     );
     if ("status" in target) {
       if (target.status === "gone") pendingLink.value = "";
@@ -217,7 +267,14 @@ export const useVNext = defineStore("v30", () => {
   }
   const name = (id: string) => data.value?.members.find((m) => m.id === id)?.displayName ?? id;
   return {
-    pendingLink,linkedDelivery,unlockLink,focusTarget,
+    grilling,
+    grill,
+    inbox,
+    onlineIds,
+    pendingLink,
+    linkedDelivery,
+    unlockLink,
+    focusTarget,
     spaces,
     spaceId,
     runId,

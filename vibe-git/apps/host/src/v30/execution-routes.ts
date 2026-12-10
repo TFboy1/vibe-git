@@ -6,6 +6,7 @@ import {
   approveOwnership,
   commands,
   confirmDone,
+  completionIssue,
   realign,
   recordEvidence,
   resolveOverlap,
@@ -30,7 +31,7 @@ export type Path = {
     taskId: string;
     jobId: string;
   };
-  Querystring: { cursor?: string; revision?: string };
+  Querystring: { presence?: string; cursor?: string; revision?: string };
 };
 export function executionRoutes(
   app: FastifyInstance,
@@ -158,7 +159,7 @@ export function executionRoutes(
       .filter((r) => r.participantMemberIds.includes(m.id))
       .flatMap((run) => {
         const msgs = repo.list("messages", run.id),
-          spec = run.status === "AWAITING_SIGNOFF" ? specView(repo, run, m) : null;
+          spec = ["AWAITING_SIGNOFF", "OVERLAP_BLOCKED"].includes(run.status) ? specView(repo, run, m) : null;
         const asks =
           run.status === "NEGOTIATING"
             ? msgs.filter(
@@ -173,7 +174,7 @@ export function executionRoutes(
           .filter(
             (c) =>
               !["RESOLVED", "DISMISSED"].includes(c.status) &&
-              [...c.approverMemberIds, ...c.cosignerMemberIds].includes(m.id)
+              ([...c.approverMemberIds, ...c.cosignerMemberIds].includes(m.id) || (c.status === "MICRO_SYNC_RECOMMENDED" && c.tieBreakerMemberId === m.id))
           );
         const signoff =
           spec?.requiredMemberIds.includes(m.id) && !spec.signoffs.some((s) => s.memberId === m.id)
@@ -185,8 +186,11 @@ export function executionRoutes(
                 .list("task_signals", run.id)
                 .filter((s) => s.kind === "FATAL_BLOCKER" && s.notifiedMemberIds.includes(m.id))
             : [];
-        return asks.length || cards.length || signoff || blockers.length
-          ? [{ runId: run.id, asks, cards, signoff, blockers }]
+        const confirmableTaskIds = run.status === "FROZEN_EXECUTING"
+          ? repo.list("tasks", run.id).filter(t => t.assigneeMemberId === m.id && !completionIssue(repo, t, t.completionEvidence?.headSha)).map(t => t.id)
+          : [];
+        return asks.length || cards.length || signoff || blockers.length || confirmableTaskIds.length
+          ? [{ runId: run.id, asks, cards, signoff, blockers, confirmableTaskIds }]
           : [];
       });
   });

@@ -1,353 +1,482 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import type { v30 as V } from "@vibe-git/protocol";
-import { modes, roles, statuses, useVNext } from "./store";
+import Icon from "../components/Icon.vue";
+import { useVNext } from "./store";
+import { backends, kinds, modes, cardNeedsMe, roles, shortSha, statuses, anchorLabel } from "./labels";
+import AiConnection from "./AiConnection.vue";
+import ChatComposer from "./ChatComposer.vue";
+import MemberSettings from "./MemberSettings.vue";
 import GovernancePanel from "./GovernancePanel.vue";
 import RunWorkbench from "./RunWorkbench.vue";
 import KnowledgePanel from "./KnowledgePanel.vue";
 import "./vnext.css";
 const s = useVNext(),
-  tab = ref<"runs" | "team" | "ledger" | "knowledge" | "governance">("runs"),
-  setup = ref(false),
-  createRun = ref(false);
-const invite = new URLSearchParams(location.hash.slice(1)),
-  joinSpace = ref(invite.get("space") ?? ""),
-  joinToken = ref(invite.get("invite") ?? "");
-const linkCredential=ref("");
-const spaceName = ref(""),
-  inviteLink = ref(""),
-  displayName = ref(""),
-  kind = ref<V.Member["kind"]>("stakeholder"),
-  selectedRoles = ref<V.DomainRole[]>(["pm"]),
-  modules = ref(""),
-  mode = ref<V.DelegationMode>("tiered");
-const provider = ref<NonNullable<V.ComputeBackendSpec["provider"]>>("openai"),
-  model = ref(""),
-  baseUrl = ref(""),
-  apiKey = ref("");
-const backend=ref<V.ComputeBackendSpec["kind"]>("api_key"), agent=ref("codex"), fallback=ref(false), token=ref("");
-const reviewNotes=ref<Record<string,string>>({});
-const draft = reactive({
-  dependsOnRunIds: [] as string[],
-  parentRunId: "",
+  initialInvite = new URLSearchParams(location.hash.slice(1));
+const fromInvite = ref(initialInvite.has("space") && initialInvite.has("invite"));
+const setup = ref(fromInvite.value),
+  joining = ref(fromInvite.value),
+  name = ref(""),
+  spaceName = ref(""),
+  inviteText = ref(fromInvite.value ? location.href : "");
+const credential = ref(""),
+  ready = ref(false),
+  invitation = ref(""),
+  copied = ref(false);
+const settings = ref<HTMLDialogElement>(),
+  settingsOpen = ref(false),
+  section = ref<"member" | "knowledge" | "ledger" | "governance">("member");
+const settingsSections = {
+  member: "我的资料与 AI 算力",
+  knowledge: "代码仓与文档",
+  ledger: "生效规范与历史决议",
+  governance: "通知与团队治理"
+} as const;
+const connected = computed(
+  () =>
+    !!s.data &&
+    (s.data.member.computeBackend.primary.kind !== "api_key" ||
+      !!s.data.member.computeBackend.primary.credentialVaultRef)
+);
+const options = reactive({
   title: "",
-  objective: "",
-  participantMemberIds: [] as string[],
-  tokenBudget: 100000,
-  maxRounds: 3,
-  timeBudgetMs: 300000
+  members: null as string[] | null,
+  parent: "",
+  depends: [] as string[],
+  rounds: 3,
+  tokens: 100000,
+  time: 300000
 });
-const profile = computed(() => ({
-  displayName: displayName.value,
-  kind: kind.value,
-  roles: selectedRoles.value,
-  ownedModuleIds: modules.value
-    .split(",")
-    .map((x) => x.trim())
-    .filter(Boolean),
-  defaultDelegationMode: mode.value
-}));
+const showOwnership = ref(""),
+  approval = ref(""),
+  retry = ref("");
+let feedbackTimer: ReturnType<typeof setTimeout>;
 watch(
-  () => s.data?.member.id,
+  () => s.spaceId,
   () => {
-    const m = s.data?.member;
-    if (!m) return;
-    displayName.value = m.displayName;
-    kind.value = m.kind;
-    selectedRoles.value = [...m.roles];
-    modules.value = m.ownedModuleIds.join(", ");
-    mode.value = m.defaultDelegationMode;
-    provider.value = m.computeBackend.primary.provider ?? "openai";
-    model.value = m.computeBackend.primary.model ?? "";
-    baseUrl.value = m.computeBackend.primary.baseUrl ?? "";
-    apiKey.value = "";
-    backend.value=m.computeBackend.primary.kind;
-    agent.value=m.computeBackend.primary.orcaAgentId??"codex";
-    fallback.value=!!m.computeBackend.fallback;
-    token.value="";
-    draft.participantMemberIds = [m.id];
-    draft.dependsOnRunIds = [];
-    draft.parentRunId = "";
-    inviteLink.value = "";
+    invitation.value = "";
+    copied.value = false;
+    showOwnership.value = "";
+    retry.value = "";
+    Object.assign(options, {
+      title: "",
+      members: null,
+      parent: "",
+      depends: [],
+      rounds: 3,
+      tokens: 100000,
+      time: 300000
+    });
   }
 );
-onMounted(() =>
-  s.act(async () => {
-    await s.init();
-    if (joinToken.value) setup.value = true;
-  })
-);
-onBeforeUnmount(() => s.stop());
-function link(id: string, token: string) {
-  return location.origin + location.pathname + "#" + new URLSearchParams({ space: id, invite: token });
+onMounted(async () => {
+  await s.act(() => s.init());
+  ready.value = true;
+});
+onBeforeUnmount(() => {
+  clearTimeout(feedbackTimer);
+  s.stop();
+});
+function openSettings() {
+  settingsOpen.value = true;
+  settings.value?.showModal();
+}
+function openSetup() {
+  fromInvite.value = false;
+  setup.value = true;
+  joining.value = false;
+  inviteText.value = "";
+  name.value = "";
+  spaceName.value = "";
 }
 async function enroll() {
-  const joining = !!joinToken.value;
-  const r = await s.api<{ space: V.Space; invite?: string }>(
-    joining ? "/spaces/" + encodeURIComponent(joinSpace.value) + "/join" : "/spaces",
-    "POST",
-    joining ? { invite: joinToken.value, profile: profile.value } : { name: spaceName.value, profile: profile.value }
-  );
-  setup.value = false;
-  joinToken.value = "";
+  const profile = {
+    displayName: name.value.trim(),
+    kind: "stakeholder",
+    roles: ["pm"],
+    ownedModuleIds: [],
+    defaultDelegationMode: "tiered"
+  };
+  let path = "/spaces",
+    body: object = { name: spaceName.value.trim() || "我的协作空间", profile };
+  if (joining.value) {
+    let params: URLSearchParams;
+    try {
+      params = new URLSearchParams(new URL(inviteText.value.trim()).hash.slice(1));
+    } catch {
+      throw Error("请粘贴完整的邀请链接");
+    }
+    const space = params.get("space"),
+      token = params.get("invite");
+    if (!space || !token) throw Error("邀请链接缺少空间或邀请码");
+    path += "/" + encodeURIComponent(space) + "/join";
+    body = { profile, invite: token };
+  }
+  const result = await s.api<{ space: V.Space }>(path, "POST", body);
   history.replaceState(null, "", location.pathname);
-  await s.init(r.space.id);
-  if (r.invite) inviteLink.value = link(r.space.id, r.invite);
-  tab.value = "team";
+  setup.value = false;
+  fromInvite.value = false;
+  await s.init(result.space.id);
 }
-async function bind() {
-  await s.api(s.base + "/me/credential", "PUT", {
-    provider: provider.value,
-    model: model.value,
-    apiKey: apiKey.value,
-    ...(provider.value === "openai_compatible" ? { baseUrl: baseUrl.value } : {})
-  });
-  apiKey.value = "";
+async function copyInvite() {
+  const { invite } = await s.api<{ invite: string }>(s.base + "/invites", "POST");
+  const url = new URL(location.pathname, location.origin);
+  url.hash = new URLSearchParams({ space: s.spaceId, invite }).toString();
+  try {
+    await navigator.clipboard.writeText(url.href);
+    copied.value = true;
+    invitation.value = "";
+  } catch {
+    invitation.value = url.href;
+    await nextTick();
+    document.querySelector<HTMLInputElement>("#vn-invite")?.select();
+  }
+  clearTimeout(feedbackTimer);
+  feedbackTimer = setTimeout(() => {
+    copied.value = false;
+  }, 3500);
 }
-async function start() {
+async function pickRun(id: string) {
+  retry.value = "";
+  showOwnership.value = "";
+  if (s.runId !== id) await s.selectRun(id);
+}
+async function start(text: string) {
+  const data = s.data!;
   const run = await s.api<V.Run>(s.base + "/runs", "POST", {
-    title: draft.title,
-    objective: draft.objective,
-    participantMemberIds: draft.participantMemberIds,
-    dependsOnRunIds: draft.dependsOnRunIds,
-    ...(draft.parentRunId ? { parentRunId: draft.parentRunId } : {}),
-    negotiationConfig: { tokenBudget: draft.tokenBudget, maxRounds: draft.maxRounds, timeBudgetMs: draft.timeBudgetMs }
+    title: options.title.trim() || Array.from(text.split("\n")[0]!).slice(0, 38).join(""),
+    objective: text,
+    participantMemberIds: options.members ?? data.members.map((m) => m.id),
+    dependsOnRunIds: options.depends,
+    ...(options.parent ? { parentRunId: options.parent } : {}),
+    negotiationConfig: { tokenBudget: options.tokens, maxRounds: options.rounds, timeBudgetMs: options.time }
   });
-  createRun.value = false;
-  draft.title = "";
-  draft.objective = "";
+  options.title = "";
+  options.members = null;
+  options.depends = [];
+  options.parent = "";
   await s.selectRun(run.id);
+  retry.value = text;
+  await s.grill(text, "fast");
+  retry.value = "";
 }
+const todos = computed(() => {
+  if (!s.data) return [];
+  const result = s.data.ownershipReviews.map((r) => ({
+    runId: r.runId,
+    id: r.taskId,
+    kind: "owner",
+    text: "确认变更路径"
+  }));
+  for (const group of s.inbox) {
+    const add = (kind: string, id: string, text: string) => result.push({ runId: group.runId, kind, id, text });
+    group.asks.forEach((a) => add("ask", a.id, "回答助手提问"));
+    group.cards.filter((c) => cardNeedsMe(c, s.data!.member.id)).forEach((c) => add("decision", c.id, "处理决策"));
+    if (group.signoff) add("signoff", group.signoff, "签收最终共识");
+    group.confirmableTaskIds.forEach((id) => add("task", id, "验收任务"));
+  }
+  return result;
+});
+const review = computed(() => s.data?.ownershipReviews.find((r) => r.runId + "/" + r.taskId === showOwnership.value));
+async function handle(item: (typeof todos.value)[number]) {
+  if (item.kind === "owner") {
+    showOwnership.value = item.runId + "/" + item.id;
+    approval.value = "";
+    await nextTick();
+    document.getElementById("vn-owner-review")?.focus();
+    return;
+  }
+  await pickRun(item.runId);
+  await nextTick();
+  s.focusTarget(item.kind, item.id);
+}
+const runName = (id: string) => s.data?.runs.find((r) => r.id === id)?.title ?? "议题";
 </script>
 <template>
   <section class="vnext">
-    <header class="vn-head">
-      <div>
-        <p class="vn-kicker">Vibe-Git / 对齐空间</p>
-        <h1>{{ s.data?.space.name ?? "跨职能对齐" }}</h1>
-      </div>
-      <div class="vn-actions">
-        <select
-          v-if="s.spaces.length"
-          :value="s.spaceId"
-          aria-label="切换空间"
-          @change="s.act(() => s.enter(($event.target as HTMLSelectElement).value))"
-        >
-          <option v-for="x in s.spaces" :value="x.id">{{ x.name }}</option>
-        </select>
-        <button @click="setup = !setup">创建或加入空间</button>
-      </div>
-    </header>
-    <p v-if="s.error" role="alert" class="vn-error">{{ s.error }} <button @click="s.error = ''">关闭</button></p>
-    <form v-if="s.pendingLink" class="vn-panel" @submit.prevent="s.act(async()=>{await s.unlockLink(linkCredential);linkCredential=''})">
-      <h2>登录以处理私聊待办</h2><label>本人空间 API 凭证<input type="password" required autocomplete="off" v-model="linkCredential" /></label>
-      <button :disabled="s.busy">打开待办</button>
+    <p v-if="s.error && !settingsOpen" class="vn-error" role="alert">
+      {{ s.error }} <button @click="s.error = ''">关闭</button>
+    </p>
+    <div v-if="!ready && !s.data && !s.pendingLink" class="vn-enroll">正在连接协作空间…</div>
+    <form
+      v-else-if="s.pendingLink"
+      class="vn-panel vn-enroll"
+      @submit.prevent="
+        s.act(async () => {
+          await s.unlockLink(credential);
+          credential = '';
+        })
+      "
+    >
+      <h1>打开我的待办</h1>
+      <label>本人空间 API 凭证<input required type="password" autocomplete="off" v-model="credential" /></label
+      ><button class="primary">打开待办</button>
     </form>
-    <form v-else-if="setup || !s.data" class="vn-panel" @submit.prevent="s.act(enroll)">
-      <h2>{{ joinToken ? "加入空间" : "创建空间" }}</h2>
-      <label>空间名称<input v-model="spaceName" :required="!joinToken" /></label>
-      <details :open="!!joinToken">
-        <summary>通过邀请加入</summary>
-        <label>空间 ID<input v-model="joinSpace" /></label
-        ><label>邀请码<input v-model="joinToken" type="password" /></label>
-      </details>
-      <label>你的姓名<input v-model="displayName" required /></label
-      ><label
-        >节点类型<select v-model="kind">
-          <option value="stakeholder">StakeholderNode · 业务成员</option>
-          <option value="code">CodeNode · 研发成员</option>
-        </select></label
-      >
-      <fieldset>
-        <legend>领域角色</legend>
-        <label v-for="r in roles" class="vn-check"
-          ><input type="checkbox" :value="r" v-model="selectedRoles" />{{ r }}</label
-        >
-      </fieldset>
-      <button class="primary" :disabled="s.busy || !selectedRoles.length">进入空间</button>
+    <form v-else-if="setup || !s.data" class="vn-panel vn-enroll" @submit.prevent="s.act(enroll)">
+      <div class="vn-mark"><Icon name="people" :size="24" /></div>
+      <h1>{{ joining ? "加入协作空间" : "创建协作空间" }}</h1>
+      <p>和队友在同一个空间里，把需求聊清楚。</p>
+      <div v-if="!fromInvite" class="vn-segment">
+        <button type="button" :aria-pressed="!joining" @click="joining = false">创建新空间</button
+        ><button type="button" :aria-pressed="joining" @click="joining = true">用邀请链接加入</button>
+      </div>
+      <label>你的名字<input required autofocus autocomplete="name" v-model.trim="name" /></label>
+      <label v-if="joining && (!fromInvite || !inviteText)"
+        >邀请链接<input type="url" required v-model.trim="inviteText"
+      /></label>
+      <label v-if="!joining">团队或项目名（选填）<input v-model.trim="spaceName" placeholder="我的协作空间" /></label>
+      <button class="primary" :disabled="s.busy">{{ joining ? "加入" : "创建并进入" }}</button>
+      <button v-if="s.data" type="button" @click="setup = false">返回对话</button>
     </form>
-    <template v-if="s.data && !setup">
-      <nav class="vn-tabs">
-        <button v-for="item in ['runs', 'team', 'knowledge', 'ledger', 'governance'] as const" :aria-pressed="tab === item" @click="tab = item">
-          {{ { runs: "Run 看板", team: "成员与算力", knowledge: "知识与导出", ledger: "现行规范与 ADR", governance:"团队治理" }[item] }}</button><small
-          >{{ s.live ? "实时连接" : "正在连接" }} · {{ s.data.member.displayName }}</small
-        >
-      </nav>
-      <GovernancePanel v-if="tab === 'governance'" :key="s.spaceId" />
-      <KnowledgePanel v-if="tab === 'knowledge'" :key="s.spaceId" />
-      <template v-if="tab === 'team'">
-        <div class="vn-grid">
-          <section class="vn-panel">
-            <h2>空间成员</h2>
-            <article v-for="m in s.data.members" :key="m.id">
-              <strong>{{ m.displayName }}</strong> · {{ m.roles.join(" / ")
-              }}<small
-                >{{ m.kind === "code" ? "CodeNode" : "StakeholderNode" }} · {{ m.defaultDelegationMode }} ·
-                {{ m.computeBackend.primary.kind }}</small
-              >
-            </article>
-            <button
-              @click="
-                s.act(async () => {
-                  const r = await s.api<{ invite: string }>(s.base + '/invites', 'POST');
-                  inviteLink = link(s.spaceId, r.invite);
-                })
-              "
-            >
-              生成成员邀请链接</button
-            ><label v-if="inviteLink"
-              >复制给受邀成员<input :value="inviteLink" readonly @focus="($event.target as HTMLInputElement).select()"
-            /></label>
-          </section>
-          <form class="vn-panel" @submit.prevent="s.act(() => s.api(s.base + '/me', 'PATCH', profile))">
-            <h2>我的资料</h2>
-            <label>姓名<input required v-model="displayName" /></label
-            ><label
-              >节点<select v-model="kind">
-                <option value="code">CodeNode</option>
-                <option value="stakeholder">StakeholderNode</option>
-              </select></label
-            >
-            <fieldset>
-              <legend>角色</legend>
-              <label v-for="r in roles" class="vn-check"
-                ><input type="checkbox" v-model="selectedRoles" :value="r" />{{ r }}</label
-              >
-            </fieldset>
-            <label>负责模块（逗号分隔）<input v-model="modules" /></label
-            ><label
-              >默认授权<select v-model="mode">
-                <option v-for="m in modes">{{ m }}</option>
-              </select></label
-            ><button :disabled="s.busy">保存资料</button>
-          </form>
-          <section class="vn-panel">
-            <h2>Runner 连接</h2>
-            <form @submit.prevent="s.act(()=>s.api(s.base+'/me/backend','PUT',{kind:backend,fallback,...(backend==='orca_orchestration'?{orcaAgentId:agent}:{})}))">
-              <label>主算力<select v-model="backend"><option v-for="k in ['api_key','codex_local','orca_orchestration']">{{ k }}</option></select></label>
-              <label v-if="backend==='orca_orchestration'">Orca Agent ID<input required v-model="agent" /></label>
-              <label v-if="backend!=='api_key'" class="vn-check"><input type="checkbox" v-model="fallback" />离线时自动使用我的 BYOK</label>
-              <button :disabled="s.busy">保存调度设置</button>
-            </form>
-            <button @click="s.act(async()=>{token=(await s.api<{token:string}>(s.base+'/me/cli-token','POST',{})).token})">生成个人 CLI 凭证</button>
-            <label v-if="token">VIBE_GIT_TOKEN<input type="password" readonly :value="token" @focus="($event.target as HTMLInputElement).select()" /></label>
-            <small>VIBE_GIT_SPACE · {{ s.spaceId }}</small>
-          </section>
-          <form class="vn-panel" @submit.prevent="s.act(bind)">
-            <h2>个人算力</h2>
-            <label
-              >供应商<select v-model="provider">
-                <option v-for="p in ['openai', 'anthropic', 'google', 'openai_compatible']">{{ p }}</option>
-              </select></label
-            ><label>模型<input required v-model="model" placeholder="模型 ID" /></label
-            ><label v-if="provider === 'openai_compatible'"
-              >API 基址<input required type="url" v-model="baseUrl" /></label
-            ><label
-              >个人 API Key<input
-                required
-                type="password"
-                autocomplete="new-password"
-                v-model="apiKey"
-                :placeholder="
-                  s.data.member.computeBackend.primary.credentialVaultRef ? '••••••••' : '输入密钥'
-                " /></label
-            ><button :disabled="s.busy">绑定密钥</button>
-          </form>
-        </div></template
-      >
-      <template v-if="tab === 'runs'"
-        ><div class="vn-head">
-          <h2>并行 Run</h2>
-          <button @click="createRun = !createRun">{{ createRun ? "收起" : "创建 Run" }}</button>
-        </div>
-        <form v-for="r in s.data.ownershipReviews" class="vn-panel" @submit.prevent="s.act(()=>s.api(s.base+'/runs/'+encodeURIComponent(r.runId)+'/tasks/'+encodeURIComponent(r.taskId)+'/approve-ownership','POST',{headSha:r.headSha,note:reviewNotes[r.runId+r.taskId]}))">
-          <h3>待本人确认的路径 · {{ r.title }}</h3><code>{{ r.headSha }}</code><p>{{ r.paths.join('、') }}</p>
-          <label>核对提交后的确认说明<input required v-model="reviewNotes[r.runId+r.taskId]"/></label><button>确认这些路径</button>
-        </form>
-        <form v-if="createRun" class="vn-panel" @submit.prevent="s.act(start)">
-          <label>标题<input required v-model="draft.title" /></label
-          ><label>目标<textarea required v-model="draft.objective" /></label>
-          <fieldset>
-            <legend>参与者</legend>
-            <label class="vn-check" v-for="m in s.data.members"
-              ><input
-                type="checkbox"
-                :value="m.id"
-                v-model="draft.participantMemberIds"
-                :disabled="m.id === s.data.member.id"
-              />{{ m.displayName }}</label
-            >
-          </fieldset>
-          <div class="vn-row">
-            <label>Token 硬上限<input type="number" min="1" required v-model.number="draft.tokenBudget" /></label
-            ><label>最多轮数<input type="number" min="1" max="3" required v-model.number="draft.maxRounds" /></label
-            ><label>时间预算（毫秒）<input type="number" min="1" required v-model.number="draft.timeBudgetMs" /></label>
-          </div>
-          <details v-if="s.data.runs.length">
-            <summary>关联已有 Run</summary>
-            <label
-              >父 Run<select v-model="draft.parentRunId">
-                <option value="">无</option>
-                <option v-for="r in s.data.runs" :value="r.id">{{ r.title }}</option>
-              </select></label
-            >
-            <fieldset>
-              <legend>须先完成的上游 Run</legend>
-              <label class="vn-check" v-for="r in s.data.runs"
-                ><input type="checkbox" v-model="draft.dependsOnRunIds" :value="r.id" />{{ r.title }}</label
-              >
-            </fieldset>
-          </details>
-          <button :disabled="s.busy">创建</button>
-        </form>
-        <div class="vn-board">
-          <button
-            v-for="r in s.data.runs"
-            :key="r.id"
-            :aria-pressed="r.id === s.runId"
-            :disabled="!r.participantMemberIds.includes(s.data.member.id)"
-            @click="s.act(() => s.selectRun(r.id))"
+    <div v-else class="vn-layout">
+      <aside class="vn-sidebar">
+        <div class="vn-space">
+          <span class="vn-space-icon"><Icon name="room" /></span
+          ><select
+            aria-label="切换空间"
+            :value="s.spaceId"
+            @change="s.act(() => s.enter(($event.target as HTMLSelectElement).value))"
           >
-            <small>{{ statuses[r.status] }} · {{ r.participantMemberIds.length }} 位成员</small
-            ><strong>{{ r.title }}</strong
-            ><span>{{ r.objective }}</span>
+            <option v-for="x in s.spaces" :value="x.id">{{ x.name }}</option></select
+          ><button aria-label="新建或加入空间" title="新建或加入空间" @click="openSetup">
+            <Icon name="plus" :size="15" />
           </button>
         </div>
-        <p v-if="!s.data.runs.length" class="vn-muted">创建第一个 Run，邀请成员澄清本轮边界。</p>
-        <section v-if="s.linkedDelivery?.runId===s.runId && s.linkedDelivery" :id="'vn-delivery-'+s.linkedDelivery.id" class="vn-panel">
-          <h2>本次私聊待办</h2>
-          <button v-for="item in s.linkedDelivery.items" @click="s.focusTarget(({HUMAN_ASK_REQUIRED:'ask',DECISION_CARD_ASSIGNED:'decision',SIGNOFF_READY:'signoff',LOCAL_RUNNER_OFFLINE:'runner'})[item.kind],item.targetId)">{{item.summary}}</button>
+        <button class="vn-new" :disabled="s.busy" @click="s.act(() => pickRun(''))"><Icon name="plus" />新议题</button>
+        <nav class="vn-topics" aria-label="协作议题">
+          <h2>协作议题</h2>
+          <p v-if="!s.data.runs.length" class="vn-muted">还没有议题</p>
+          <button
+            v-for="r in [...s.data.runs].reverse()"
+            :key="r.id"
+            :aria-pressed="s.runId === r.id"
+            :disabled="s.busy || !r.participantMemberIds.includes(s.data.member.id)"
+            @click="s.act(() => pickRun(r.id))"
+          >
+            <span>{{ r.title }}</span
+            ><small><i class="vn-dot" :class="r.status.toLowerCase()"></i>{{ statuses[r.status] }}</small>
+          </button>
+        </nav>
+        <section class="vn-members">
+          <h2>
+            空间成员 <small>{{ s.onlineIds.length }} 人在线</small>
+          </h2>
+          <div v-for="m in s.data.members" :key="m.id" class="vn-member">
+            <span class="vn-avatar">{{ Array.from(m.displayName.split("·").at(-1)!.trim())[0] }}</span>
+            <span>{{ m.displayName }}<small v-if="m.id === s.data.member.id">我</small></span
+            ><i
+              class="vn-dot"
+              :class="{ offline: !s.onlineIds.includes(m.id) }"
+              :title="s.onlineIds.includes(m.id) ? '在线' : '离线'"
+            ></i>
+          </div>
+          <button class="vn-invite" :disabled="s.busy" @click="s.act(copyInvite)">
+            <Icon name="copy" :size="15" />{{ copied ? "邀请链接已复制" : "邀请队友（复制链接）" }}
+          </button>
+          <input
+            v-if="invitation"
+            id="vn-invite"
+            aria-label="手动复制邀请链接"
+            :value="invitation"
+            readonly
+            @focus="($event.target as HTMLInputElement).select()"
+          />
         </section>
-        <RunWorkbench v-if="s.detail" :key="s.runId"
-      /></template>
-      <template v-if="tab === 'ledger'"
-        ><div class="vn-grid">
-          <section class="vn-panel">
-            <h2>现行条款</h2>
-            <article v-for="c in s.data.clauses.filter((c) => c.status === 'ACTIVE')" :key="c.clauseId">
-              <small>{{ c.moduleId }} · r{{ c.revision }} · {{ c.clauseId }}</small>
-              <p class="vn-verbatim">{{ c.canonicalText }}</p>
-              <a v-for="id in c.historyDecisionIds" :href="'#' + id">{{ id }} </a>
-            </article>
-            <p v-if="!s.data.clauses.length">首个 Run 冻结后生成。</p>
-          </section>
-          <section class="vn-panel">
-            <h2>ADR 决议账本</h2>
-            <article v-for="a in [...s.data.ledger].reverse()" :id="a.id" :key="a.id">
-              <strong>{{ a.id }} · {{ a.title }}</strong>
-              <p class="vn-verbatim">{{ a.decision }}</p>
-              <small>{{ a.rationale }} · {{ a.decidedByMemberIds.map(s.name).join("、") }}</small>
-              <details>
-                <summary>理由与溯源</summary>
-                <p>{{ a.context }}</p>
-                <p v-for="r in a.rejectedAlternatives">舍弃 {{ r.option }} · {{ r.reason }}</p>
-                <p>{{ a.revisitCondition }}</p>
-                <code>{{ a.evidenceAnchors }}</code>
-              </details>
-            </article>
-          </section>
-        </div></template
+        <button class="vn-settings-btn" @click="openSettings"><Icon name="settings" />更多与设置</button>
+      </aside>
+      <section class="vn-chat" aria-label="协作对话">
+        <div v-if="todos.length" class="vn-todo">
+          <strong>轮到你了 · {{ todos.length }} 项待办</strong>
+          <button @click="s.act(() => handle(todos[0]!))">{{ todos[0]!.text }} →</button>
+          <details v-if="todos.length > 1">
+            <summary>查看全部</summary>
+            <button v-for="t in todos" @click="s.act(() => handle(t))">{{ runName(t.runId) }} · {{ t.text }}</button>
+          </details>
+        </div>
+        <form
+          v-if="review"
+          class="vn-panel vn-review"
+          tabindex="-1"
+          id="vn-owner-review"
+          @submit.prevent="
+            s.act(() =>
+              s.api(
+                s.base +
+                  '/runs/' +
+                  encodeURIComponent(review!.runId) +
+                  '/tasks/' +
+                  encodeURIComponent(review!.taskId) +
+                  '/approve-ownership',
+                'POST',
+                { headSha: review!.headSha, note: approval }
+              )
+            )
+          "
+        >
+          <h3>确认变更路径 · {{ review.title }}</h3>
+          <small :title="review.headSha">{{ shortSha(review.headSha) }} · {{ review.paths.join("、") }}</small>
+          <label>核对说明<input required v-model.trim="approval" /></label><button class="primary">确认这些路径</button>
+        </form>
+        <div
+          v-if="s.linkedDelivery && s.linkedDelivery.runId === s.runId"
+          class="vn-panel"
+          :id="'vn-delivery-' + s.linkedDelivery.id"
+        >
+          <h3>本次私聊待办</h3>
+          <button
+            v-for="item in s.linkedDelivery.items"
+            @click="
+              s.focusTarget(
+                {
+                  HUMAN_ASK_REQUIRED: 'ask',
+                  DECISION_CARD_ASSIGNED: 'decision',
+                  SIGNOFF_READY: 'signoff',
+                  LOCAL_RUNNER_OFFLINE: 'runner'
+                }[item.kind],
+                item.targetId
+              )
+            "
+          >
+            {{
+              {
+                HUMAN_ASK_REQUIRED: "回答追问",
+                DECISION_CARD_ASSIGNED: "处理决策",
+                SIGNOFF_READY: "签收共识",
+                LOCAL_RUNNER_OFFLINE: "处理本机离线"
+              }[item.kind]
+            }}
+          </button>
+        </div>
+        <AiConnection v-if="!connected" compact :key="s.spaceId" />
+        <div v-if="retry && s.detail && !s.detail.context.exchanges.length && !s.busy" class="vn-note">
+          议题已创建，首条消息尚未送达。<button
+            @click="
+              s.act(async () => {
+                await s.grill(retry, 'fast');
+                retry = '';
+              })
+            "
+          >
+            重发首条消息
+          </button>
+        </div>
+        <RunWorkbench v-if="s.detail" :key="s.detail.run.id" />
+        <div v-else-if="!s.runId" class="vn-new-chat">
+          <div class="vn-chat-label"><Icon name="agent" :size="17" /> 协作助手</div>
+          <div class="vn-welcome">
+            <div class="vn-mark"><Icon name="agent" :size="32" /></div>
+            <h1>想和团队对齐什么？</h1>
+            <p>发一句话开启议题。我会整理你的要求，再和队友的助手核对。</p>
+          </div>
+          <ChatComposer
+            :send="start"
+            :disabled="!connected"
+            placeholder="例如：给登录加上自动续期，同时兼容老客户端…"
+          />
+        </div>
+      </section>
+      <dialog
+        ref="settings"
+        class="vn-drawer"
+        aria-labelledby="vn-settings-title"
+        @close="settingsOpen = false"
+        @click="$event.target === settings && settings?.close()"
       >
-    </template>
+        <div v-if="settingsOpen" class="vn-drawer-body">
+          <header class="vn-head">
+            <h2 id="vn-settings-title">更多与设置</h2>
+            <button aria-label="关闭设置" @click="settings?.close()"><Icon name="close" /></button>
+          </header>
+          <nav class="vn-segment" aria-label="设置分类">
+            <button v-for="(name, id) in settingsSections" :aria-pressed="section === id" @click="section = id">
+              {{ name }}
+            </button>
+          </nav>
+          <p v-if="s.error" role="alert" class="vn-error">{{ s.error }}</p>
+          <template v-if="section === 'member'"
+            ><MemberSettings :key="s.spaceId" />
+            <details class="vn-panel">
+              <summary>查看团队成员资料（{{ s.data.members.length }} 人）</summary>
+              <article v-for="m in s.data.members" :key="m.id">
+                <strong>{{ m.displayName }} · {{ m.roles.map((r) => roles[r]).join(" / ") }}</strong>
+                <p>
+                  {{ kinds[m.kind] }} · {{ modes[m.defaultDelegationMode] }} ·
+                  {{ backends[m.computeBackend.primary.kind] }}
+                </p>
+              </article>
+            </details>
+            <details class="vn-panel">
+              <summary>下一议题的参与人、预算与关联</summary>
+              <label>议题标题（默认使用首条消息）<input v-model.trim="options.title" /></label>
+              <label class="vn-check"
+                ><input
+                  type="checkbox"
+                  :checked="options.members === null"
+                  @change="options.members = options.members === null ? s.data!.members.map((m) => m.id) : null"
+                />邀请空间全员</label
+              >
+              <fieldset v-if="options.members">
+                <legend>参与成员</legend>
+                <label v-for="m in s.data.members" class="vn-chip"
+                  ><input
+                    type="checkbox"
+                    :disabled="m.id === s.data.member.id"
+                    v-model="options.members"
+                    :value="m.id"
+                  />{{ m.displayName }}</label
+                >
+              </fieldset>
+              <label>最多轮数<input type="number" min="1" max="3" v-model.number="options.rounds" /></label
+              ><label>词元预算<input type="number" min="1" v-model.number="options.tokens" /></label
+              ><label>时间预算（毫秒）<input type="number" min="1" v-model.number="options.time" /></label>
+              <label
+                >上级议题<select v-model="options.parent">
+                  <option value="">无</option>
+                  <option v-for="r in s.data.runs" :value="r.id">{{ r.title }}</option>
+                </select></label
+              >
+              <fieldset v-if="s.data.runs.length">
+                <legend>须先完成的上游议题</legend>
+                <label v-for="r in s.data.runs" class="vn-check"
+                  ><input type="checkbox" :value="r.id" v-model="options.depends" />{{ r.title }}</label
+                >
+              </fieldset>
+            </details>
+          </template>
+          <KnowledgePanel v-else-if="section === 'knowledge'" :key="s.spaceId" /><GovernancePanel
+            v-else-if="section === 'governance'"
+            :key="s.spaceId"
+          />
+          <div v-else class="vn-grid">
+            <section class="vn-panel">
+              <h3>生效规范</h3>
+              <p v-if="!s.data.clauses.length">首个议题冻结后，这里会出现团队规范。</p>
+              <article v-for="c in s.data.clauses.filter((c) => c.status === 'ACTIVE')">
+                <strong>{{ c.title }}</strong
+                ><small>{{ c.moduleId }} · 第 {{ c.revision }} 版</small>
+                <p class="vn-verbatim">{{ c.canonicalText }}</p>
+                <a v-for="id in c.historyDecisionIds" :href="'#' + id">{{ id }} </a>
+              </article>
+            </section>
+            <section class="vn-panel">
+              <h3>历史决议</h3>
+              <p v-if="!s.data.ledger.length">暂无决议。</p>
+              <article v-for="a in [...s.data.ledger].reverse()" :id="a.id">
+                <strong>{{ a.id }} · {{ a.title }}</strong>
+                <p class="vn-verbatim">{{ a.decision }}</p>
+                <small>{{ a.rationale }} · {{ a.decidedByMemberIds.map(s.name).join("、") }}</small>
+                <details>
+                  <summary>理由与来源</summary>
+                  <p>{{ a.context }}</p>
+                  <p v-for="r in a.rejectedAlternatives">舍弃 {{ r.option }} · {{ r.reason }}</p>
+                  <p>{{ a.revisitCondition }}</p>
+                  <p v-for="e in a.evidenceAnchors" :title="JSON.stringify(e)">{{ anchorLabel(e) }}</p>
+                </details>
+              </article>
+            </section>
+          </div>
+        </div>
+      </dialog>
+    </div>
   </section>
 </template>

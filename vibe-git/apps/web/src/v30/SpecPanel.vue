@@ -2,6 +2,7 @@
 import { computed, ref } from "vue";
 import type { v30 as V } from "@vibe-git/protocol";
 import { useVNext } from "./store";
+import { tiers } from "./labels";
 import EvidenceLink from "./EvidenceLink.vue";
 const p = defineProps<{ spec: V.ZeroTranslationSpecView }>(),
   s = useVNext(),
@@ -15,7 +16,26 @@ async function freeze() {
 <template>
   <section class="vn-panel">
     <header class="vn-head">
-      <h3>权威规范与签收</h3>
+      <h3>最终共识确认单</h3>
+      <div v-if="s.detail && ['AWAITING_SIGNOFF', 'OVERLAP_BLOCKED'].includes(s.detail.run.status)" class="vn-actions">
+        <button
+          class="primary"
+          v-if="spec.requiredMemberIds.includes(s.data!.member.id)"
+          :disabled="s.busy || signed"
+          @click="s.act(() => s.api(s.runBase + '/signoff', 'POST', { specHash: spec.specHash }))"
+        >
+          {{ signed ? "本人已签收" : "我已确认，签收" }}</button
+        ><button
+          class="primary"
+          v-if="
+            s.detail.run.sponsorMemberId === s.data?.member.id && spec.signoffs.length === spec.requiredMemberIds.length
+          "
+          :disabled="s.busy || spec.signoffs.length !== spec.requiredMemberIds.length"
+          @click="s.act(freeze)"
+        >
+          冻结并开始执行
+        </button>
+      </div>
       <label class="vn-check"><input type="checkbox" v-model="highlight" />高亮与我相关</label>
     </header>
     <article
@@ -30,12 +50,12 @@ async function freeze() {
       <p class="vn-verbatim">{{ c.canonicalText }}</p>
       <div class="vn-diff" v-for="d in spec.concessions.filter((x) => x.clauseId === c.clauseId)">
         <div>
-          <strong>原边界 · {{ d.tier }}</strong>
+          <strong>我的原边界 · {{ tiers[d.tier] }}</strong>
           <p>{{ d.originalText }}</p>
           <EvidenceLink :anchor="d.anchor" />
         </div>
         <div>
-          <strong>签收文本</strong>
+          <strong>最终签收原文</strong>
           <p>{{ d.canonicalText }}</p>
           <details>
             <summary>让步依据</summary>
@@ -45,9 +65,9 @@ async function freeze() {
       </div>
     </article>
     <h3>我的契约与任务</h3>
-    <div class="vn-row">
+    <div class="vn-contracts">
       <div v-for="side in ['give', 'get'] as const">
-        <strong>{{ side === "give" ? "Give · 我交付" : "Get · 我依赖" }}</strong>
+        <strong>{{ side === "give" ? "我交付" : "我依赖" }}</strong>
         <p v-if="!spec[side].length">无</p>
         <details v-for="c in spec[side]">
           <summary>{{ c.title }}</summary>
@@ -67,19 +87,6 @@ async function freeze() {
           .join("、") || "无"
       }}
     </p>
-    <p v-if="s.detail?.run.status === 'OVERLAP_BLOCKED'">等待上游 Run 完成后，可再次冻结。</p>
-    <div v-if="s.detail && ['AWAITING_SIGNOFF', 'OVERLAP_BLOCKED'].includes(s.detail.run.status)" class="vn-actions">
-      <button
-        :disabled="s.busy || signed"
-        @click="s.act(() => s.api(s.runBase + '/signoff', 'POST', { specHash: spec.specHash }))"
-      >
-        {{ signed ? "本人已签收" : "我已核对原文、让步和契约，显式签收" }}</button><button
-        v-if="s.detail.run.sponsorMemberId === s.data?.member.id"
-        :disabled="s.busy || spec.signoffs.length !== spec.requiredMemberIds.length"
-        @click="s.act(freeze)"
-      >
-        冻结 Run 并写入 ADR
-      </button>
-    </div>
+    <p v-if="s.detail?.run.status === 'OVERLAP_BLOCKED'">等待上游议题完成后，可再次冻结。</p>
   </section>
 </template>

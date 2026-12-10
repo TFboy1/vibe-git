@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import type { v30 as V } from "@vibe-git/protocol";
+import { deliveries, platforms, permissions, formatTime, shortSha } from "./labels";
 import { useVNext } from "./store";
 const s = useVNext();
 type Archive = Omit<V.LegacyV20Archive, "content">;
@@ -14,14 +15,6 @@ const data = ref<Governance>(),
   archives = ref<Archive[]>([]),
   selected = ref<V.LegacyV20Archive>();
 const admin = computed(() => data.value?.policy.roles[s.data!.member.id] === "space_admin");
-const platforms: V.ImPlatform[] = ["feishu", "wecom", "dingtalk", "slack"];
-const roleNames: Record<V.SpaceRbacRole, string> = {
-  space_admin: "空间管理员",
-  sponsor: "发起人",
-  dri: "领域主责",
-  member: "成员",
-  viewer: "只读"
-};
 const target = ref(s.data!.member.id),
   platform = ref<V.ImPlatform>("feishu"),
   recipient = ref(""),
@@ -101,7 +94,7 @@ const percent = (v: number) => (v * 100).toFixed(1) + "%";
   <div v-if="data && s.data" class="vn-grid">
     <section class="vn-panel">
       <h2>响应闭环</h2>
-      <p>{{ data.report.closure.activeRuns }} 个活跃 Run · {{ data.report.closure.completedRuns }} 个已完成</p>
+      <p>{{ data.report.closure.activeRuns }} 个进行中议题 · {{ data.report.closure.completedRuns }} 个已完成</p>
       <p>
         闭环率 {{ percent(data.report.closure.closureRate) }} · 平均耗时
         {{ (data.report.closure.averageClosureMs / 60000).toFixed(1) }} 分钟
@@ -131,7 +124,7 @@ const percent = (v: number) => (v * 100).toFixed(1) + "%";
       <table>
         <thead>
           <tr>
-            <th>Run</th>
+            <th>议题</th>
             <th>总用量</th>
             <th>协商用量 / 上限</th>
             <th>闭环率</th>
@@ -154,13 +147,13 @@ const percent = (v: number) => (v * 100).toFixed(1) + "%";
         <summary>回合用量审计</summary>
         <p v-for="t in data.report.turns" :key="t.turnId">
           {{ runName(t.runId) }} · {{ s.name(t.memberId) }} · {{ t.provider }} / {{ t.model }} · {{ t.total }} tokens ·
-          {{ t.status.endsWith("_estimated") ? "估算" : "实报" }} · {{ t.createdAt }}
+          {{ t.status.endsWith("_estimated") ? "估算" : "实报" }} · {{ formatTime(t.createdAt) }}
         </p>
       </details>
       <h3>预算审计</h3>
       <p v-for="a in data.report.audit">
         {{ runName(a.runId) }} · {{ a.threshold === 80 ? "80% 预警" : "100% 硬上限止损" }} · {{ a.usedTokens }} /
-        {{ a.tokenBudget }} · {{ a.createdAt }}
+        {{ a.tokenBudget }} · {{ formatTime(a.createdAt) }}
       </p>
       <p v-if="!data.report.audit.length">暂无预算告警。</p>
     </section>
@@ -168,8 +161,8 @@ const percent = (v: number) => (v * 100).toFixed(1) + "%";
       <h2>私聊投递</h2>
       <p>{{ data.report.closure.suppressedMessages }} 条协商过程消息已静默处理。</p>
       <article v-for="d in data.deliveries" :key="d.id">
-        {{ s.name(d.memberId) }} · {{ d.platform }} · {{ d.items.length }} 项 · {{ d.status }}
-        <small>{{ runName(d.runId) }} · {{ d.createdAt }}</small>
+        {{ s.name(d.memberId) }} · {{ platforms[d.platform] }} · {{ d.items.length }} 项 · <span class="vn-badge">{{ deliveries[d.status] }}</span>
+        <small>{{ runName(d.runId) }} · {{ formatTime(d.createdAt) }}</small>
         <details>
           <summary>待办摘要</summary>
           <p v-for="i in d.items">{{ i.summary }}</p>
@@ -179,7 +172,7 @@ const percent = (v: number) => (v * 100).toFixed(1) + "%";
       <form v-if="admin" @submit.prevent="s.act(save)">
         <h3>成员私聊设置</h3>
         <p v-for="c in data.webhooks">
-          {{ s.name(c.memberId) }} · {{ c.platform }} · {{ c.recipient }} · {{ c.enabled ? "已启用" : "已停用" }}
+          {{ s.name(c.memberId) }} · {{ platforms[c.platform] }} · {{ c.recipient }} · {{ c.enabled ? "已启用" : "已停用" }}
         </p>
         <label
           >成员<select v-model="target">
@@ -188,7 +181,7 @@ const percent = (v: number) => (v * 100).toFixed(1) + "%";
         >
         <label
           >平台<select v-model="platform">
-            <option v-for="p in platforms">{{ p }}</option>
+            <option v-for="(name, id) in platforms" :value="id">{{ name }}</option>
           </select></label
         >
         <label>单用户 ID<input required v-model.trim="recipient" /></label>
@@ -227,7 +220,7 @@ const percent = (v: number) => (v * 100).toFixed(1) + "%";
             )
           "
         >
-          <option v-for="(name, role) in roleNames" :value="role">{{ name }}</option>
+          <option v-for="(name, role) in permissions" :value="role">{{ name }}</option>
         </select></label
       >
     </section>
@@ -246,10 +239,10 @@ const percent = (v: number) => (v * 100).toFixed(1) + "%";
           })
         "
       >
-        {{ a.sourceRoomId }} · {{ a.createdAt }}
+        {{ a.sourceRoomId }} · {{ formatTime(a.createdAt) }}
       </button>
       <template v-if="selected"
-        ><small>SHA-256 · {{ selected.sha256 }}</small>
+        ><small>SHA-256 · <span :title="selected.sha256">{{ shortSha(selected.sha256) }}</span></small>
         <pre class="vn-verbatim">{{ JSON.stringify(selected.content, null, 2) }}</pre>
       </template>
     </section>

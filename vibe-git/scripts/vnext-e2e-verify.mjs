@@ -82,10 +82,15 @@ async function mutate(page, button, suffix, method = "POST") {
 }
 async function shot(page, file, target) {
   await page.evaluate(() => document.fonts.ready);
-  if (target) await target.evaluate(el => { window.scrollTo(0, window.scrollY + el.getBoundingClientRect().top - 24); });
+  if (target) await target.evaluate(el => el.scrollIntoView({block:"start"}));
   else await page.evaluate(() => scrollTo(0, 0));
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "Horizontal overflow: " + file);
   assert.ok(!(await page.locator("body").innerText()).includes("Host 内部错误"));
+  assert.doesNotMatch(await page.locator(".vn-chat").innerText(), /\b(?:StakeholderNode|CodeNode|tiered|strict|autonomous_ratify|api_key|codex_local|orca_orchestration|HARD|FLEXIBLE|DELEGATED|OPEN_Q|VALIDATING_CUSTOM_OPTION|AWAITING_VERIFY|NO_PROGRESS|CLARIFY_QUERY|QUERY_RESPONSE|CONTRACT_DRAFT|FACTS|CONVERGENCE)\b|\b[a-f0-9]{40,64}\b/);
+  await page.setViewportSize({width:1024,height:768});
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll(".vn-chat,.vn-panel,.vn-drawer[open],.vn-sidebar")].every(el => !el.clientWidth || el.scrollWidth <= el.clientWidth + 1)), "Compact overflow: " + file);
+  await page.setViewportSize({width:1440,height:900});
+  if (target) await target.evaluate(el => el.scrollIntoView({block:"start"}));
   const buffer = await page.screenshot({ path: join(shots, file + ".png"), animations: "disabled" });
   assert.equal(buffer.readUInt32BE(16), 1440);
   assert.equal(buffer.readUInt32BE(20), 900);
@@ -97,8 +102,10 @@ async function walkthrough() {
   const port = await listen((_q, r) => r.end());
   await port.close();
   const origin = port.origin, target = origin + "/vnext";
-  const host = start([join(project, "apps/host/dist/index.js")], project, {
-    HOST: "127.0.0.1", PORT: new URL(origin).port, VIBE_GIT_DATA_DIR: join(root, "host"),
+  // Redirect the default external provider to the local HTTP fixture only inside this test Host.
+  const mockProvider = "const native=globalThis.fetch;globalThis.fetch=(url,init)=>native(String(url).replace('https://api.openai.com/v1/',process.env.E2E_LLM+'/v1/'),init)";
+  const host = start(["--import","data:text/javascript," + encodeURIComponent(mockProvider),join(project, "apps/host/dist/index.js")], project, {
+    E2E_LLM: fx.llm, HOST: "127.0.0.1", PORT: new URL(origin).port, VIBE_GIT_DATA_DIR: join(root, "host"),
     VIBE_GIT_LOCAL_GIT_ROOT: repos.repos, VIBE_GIT_PUBLIC_ORIGIN: origin, VIBE_GIT_IM_LOCAL_ORIGIN: fx.im,
     VIBE_GIT_IM_WINDOW_MS: String(imWindowMs)
   });
@@ -113,7 +120,7 @@ async function walkthrough() {
   const browser = await chromium.launch({ executablePath, headless: true });
   cleanup.push(() => browser.close());
   async function newPage() {
-    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: "zh-CN", timezoneId: "Asia/Shanghai" });
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, permissions:["clipboard-read","clipboard-write"], locale: "zh-CN", timezoneId: "Asia/Shanghai" });
     const page = await ctx.newPage();
     page.setDefaultTimeout(timeout);
     page.on("console", msg => { if (msg.type() === "error") problems.push("console: " + msg.text().split("?ticket=")[0]); });
@@ -131,46 +138,54 @@ async function walkthrough() {
     });
     return page;
   }
+  async function settings(p, tab) {
+    if (!(await p.locator("dialog").isVisible())) await btn(p,"更多与设置").click();
+    await btn(p,tab).click();
+  }
+  async function closeSettings(p) {
+    if (await p.locator("dialog").isVisible()) await btn(p,"关闭设置").click();
+  }
+  async function expand(scope, caption) {
+    const el = scope.locator("summary").filter({hasText:caption}).first();
+    if (!(await el.evaluate(el => el.parentElement.open))) await el.click();
+  }
   const users = {};
   let invite, space;
   for (const person of people) {
-    const p = await newPage(), { role, name } = person;
-    let connections = 0;
+    const p = await newPage(), {role,name}=person;
+    let connections=0;
     p.on("websocket", ws => { if (ws.url().includes("/api/v30/")) connections++; });
     await p.goto(invite ?? target);
-    const form = p.locator("form").filter({ has: p.getByRole("heading", { name: role === "pm" ? "创建空间" : "加入空间" }) });
-    if (!invite) await label(form, "空间名称").fill("会话续期协作组");
-    await label(form, "你的姓名").fill(name);
-    if (["frontend", "backend"].includes(role)) await form.locator("select").selectOption("code");
-    if (role !== "pm") {
-      await label(form, "pm").uncheck();
-      await label(form, role).check();
-    }
-    const enrolled = await mutate(p, btn(form, "进入空间"), invite ? "/join" : "/spaces");
-    space = enrolled.space.id;
-    users[role] = { p, id: enrolled.member.id, ...person };
-    await visible(panel(p, "空间成员"));
-    await p.getByLabel("供应商").selectOption("openai_compatible");
-    await label(p, "模型").fill("fixture-" + role);
-    await label(p, "API 基址").fill(fx.llm + "/v1");
-    const key = label(p, "个人 API Key");
-    assert.equal(await key.getAttribute("type"), "password");
+    const form=p.locator("form.vn-enroll");
+    await label(form,"你的名字").fill(name);
+    assert.equal(await form.locator("select,input[type=checkbox]").count(),0);
+    assert.equal(await form.locator("input:visible").count(), invite ? 1 : 2);
+    const enrolled=await mutate(p,btn(form,invite ? "加入" : "创建并进入"), invite ? "/join" : "/spaces");
+    assert.equal(enrolled.space.name,"我的协作空间");
+    assert.deepEqual(enrolled.member.roles,["pm"]);
+    space=enrolled.space.id;
+    users[role]={p,id:enrolled.member.id,...person};
+    const key=label(p,"个人 API Key");
+    assert.equal(await key.getAttribute("type"),"password");
     await key.fill(keyFor.get(role));
-    const bound = await mutate(p, btn(p, "绑定密钥"), "/me/credential", "PUT");
-    assert.equal(bound.masked, "••••••••");
-    await visible(p.getByPlaceholder("••••••••"));
-    assert.equal(await key.inputValue(), "");
+    const bound=await mutate(p,btn(p,"连接助手"),"/me/credential","PUT");
+    assert.equal(bound.masked,"••••••••");
+    await key.waitFor({state:"hidden"});
     assert.ok(!(await p.content()).includes(keyFor.get(role)));
-    const issued = await mutate(p, btn(p, "生成个人 CLI 凭证"), "/me/cli-token");
-    users[role].token = issued.token;
-    assert.equal(connections, 1, "One WebSocket per enrollment");
+    await settings(p,"我的资料与 AI 算力");
+    await visible(p.getByPlaceholder("••••••••"));
+    assert.equal(await key.inputValue(),"");
+    await expand(p,"研发本地连接");
+    users[role].token=(await mutate(p,btn(p,"生成个人 CLI 凭证"),"/me/cli-token")).token;
+    await closeSettings(p);
+    assert.equal(connections,1,"One WebSocket per enrollment");
     if (!invite) {
-      const result = await mutate(p, btn(p, "生成成员邀请链接"), "/invites");
-      invite = await until(async () => {
-        const value = await label(p, "复制给受邀成员").inputValue();
-        return new URLSearchParams(new URL(value).hash.slice(1)).get("invite") === result.invite && value;
-      }, "new invite");
-      assert.equal(new URL(invite).origin, origin);
+      const result=await mutate(p,btn(p,"邀请队友（复制链接）"),"/invites");
+      invite=await until(async()=>{
+        const value=await p.evaluate(()=>navigator.clipboard.readText());
+        return value && new URLSearchParams(new URL(value).hash.slice(1)).get("invite")===result.invite && value;
+      },"copied invite");
+      assert.equal(new URL(invite).origin,origin);
     }
   }
   const { pm, design, frontend: fe, backend: be } = users;
@@ -184,22 +199,20 @@ async function walkthrough() {
   const team = await get();
   assert.deepEqual(team.members.map(m => m.id).sort(), all.map(m => m.id).sort());
   assert.ok(team.members.every(m => m.computeBackend.primary.credentialVaultRef === m.id));
-  await visible(panel(p, "空间成员").getByText(be.name, { exact: true }));
-  // Reopen the tab to keep short-lived invite/CLI credentials out of evidence.
-  await p.reload();
-  await btn(p, "成员与算力").click();
-  await visible(panel(p, "空间成员"));
-  await shot(p, "01-space-members");
+  await visible(p.locator(".vn-member").filter({hasText:be.name}));
+  await visible(p.locator(".vn-members").getByText("4 人在线"));
   out("四个独立 Chrome 上下文入组，个人 BYOK 掩码及响应脱敏");
-  await btn(p, "知识与导出").click();
+  await settings(p,"代码仓与文档");
   for (const [id, dir] of [["demo-fe", repos.fe], ["demo-be", repos.be]]) {
+    await expand(p,"添加代码仓库");
     await label(p, "仓库标识").fill(id);
     await label(p, "Git 地址").fill(dir);
     const mirror = await mutate(p, btn(p, "添加并同步"), "/mirrors");
     assert.equal(mirror.commitSha, git(dir, "rev-parse", "HEAD"));
-    const row = panel(p, "仓库镜像").locator("article").filter({ hasText: id });
+    const row = panel(p, "代码仓库").locator("article").filter({ hasText: id });
     assert.equal((await mutate(p, btn(row, "同步"), "/sync")).commitSha, mirror.commitSha);
   }
+  await expand(p,"上传 PRD 文档");
   await label(p, "Markdown 文件").setInputFiles(repos.prd);
   await until(async () => (await label(p, "Markdown 原文").inputValue()).includes("2 秒"), "PRD file read");
   await p.getByLabel("文档标识").fill("session-prd");
@@ -207,18 +220,18 @@ async function walkthrough() {
   await mutate(p, btn(p, "保存并索引"), "/docs");
   await visible(p.getByText("验收约定 · session-prd@1#sec1.1", { exact: true }));
   const index = panel(p, "中心索引");
-  for (const [mode, query, expected] of [["tree", "src", "src/session.ts"], ["symbol", "/api/v1/session", "/api/v1/session"], ["semantic", "Session refresh", "session-prd@1#sec1.1"]]) {
+  for (const [mode, query, expected] of [["tree", "src", "src/session.ts"], ["symbol", "/api/v1/session", "/api/v1/session"], ["semantic", "Session refresh", "session-prd · 第 1 版 · sec1.1"]]) {
     await index.locator("select").first().selectOption(mode);
     await index.locator("input").fill(query);
     await mutate(p, btn(index, "检索"), "/index/" + mode);
     await visible(index.getByText(expected, { exact: false }).first());
   }
   await label(p, "目标 Git 仓库").fill(repos.bare);
-  await label(p, "Run 冻结时自动导出").check();
+  await label(p, "议题冻结时自动导出").check();
   await mutate(p, btn(p, "保存配置"), "/git-export", "PUT");
-  await shot(p, "02-knowledge-mirrors", panel(p, "仓库镜像"));
+  await shot(p, "02-knowledge-mirrors", p.locator("#vn-settings-title"));
   out("双仓 Git SHA、PRD 章节、目录/精确/语义检索及自动导出配置");
-  await btn(p, "团队治理").click();
+  await settings(p,"通知与团队治理");
   const imForm = p.locator("form").filter({ has: p.getByRole("heading", { name: "成员私聊设置" }) });
   for (const u of all) {
     await imForm.locator("select").nth(0).selectOption(u.id);
@@ -232,43 +245,64 @@ async function walkthrough() {
   }
   await imForm.locator("select").first().selectOption(pm.id);
   assert.equal(await label(imForm, "应用消息 API").inputValue(), fx.im + pm.path);
-  async function selectRun(u, title) {
-    await btn(u.p, "Run 看板").click();
-    await u.p.locator(".vn-board button").filter({ has: u.p.getByText(title, { exact: true }) }).click();
-    await visible(u.p.locator(".vn-run h2").getByText(title, { exact: true }));
+  async function selectRun(u,title) {
+    await closeSettings(u.p);
+    await u.p.locator(".vn-topics button").filter({has:u.p.getByText(title,{exact:true})}).click();
+    await visible(u.p.locator(".vn-run h2").getByText(title,{exact:true}));
   }
-  async function newRun(title, objective, members) {
-    await btn(p, "Run 看板").click();
-    await btn(p, "创建 Run").click();
-    const form = p.locator("form").filter({ has: label(p, "目标") });
-    await label(form, "标题").fill(title);
-    await label(form, "目标").fill(objective);
-    for (const u of all.filter(u => u !== pm)) await label(form, u.name).setChecked(members.includes(u));
-    const run = await mutate(p, btn(form, "创建"), "/runs");
-    assert.deepEqual(run.participantMemberIds.sort(), members.map(u => u.id).sort());
+  const roleName={pm:"产品",design:"设计",frontend:"前端",backend:"后端"};
+  async function newRun(goal,members) {
+    await closeSettings(p);
+    await btn(p,"新议题").click();
+    if (members.length!==all.length) {
+      await settings(p,"我的资料与 AI 算力");
+      await expand(p,"下一议题的参与人");
+      await label(p,"邀请空间全员").uncheck();
+      for (const u of all.filter(u=>u!==pm)) await label(p,u.name).setChecked(members.includes(u));
+      await closeSettings(p);
+    }
+    await label(p,"对话消息").fill(goal);
+    const [run]=await Promise.all([
+      mutate(p,btn(p,"发送"),"/runs"),
+      p.waitForResponse(r=>r.request().method()==="POST" && new URL(r.url()).pathname.endsWith("/grill"))
+    ]);
+    assert.deepEqual([...run.participantMemberIds].sort(),members.map(u=>u.id).sort());
+    assert.equal(run.negotiationConfig.maxRounds,3);assert.equal(run.negotiationConfig.tokenBudget,100000);
     for (const u of members) {
-      if (u !== pm) await selectRun(u, title);
-      await u.p.getByLabel("目标、约束或对问题的回答").fill("请核对会话续期范围及验收证据。");
-      await mutate(u.p, btn(u.p, "发送给个人助手"), "/grill");
-      await u.p.getByLabel("本轮授权").selectOption(u.mode);
-      const tree = await mutate(u.p, btn(u.p, "冻结并提交我的边界"), "/grill/freeze");
-      assert.equal(tree.delegationMode, u.mode);
-      assert.match(tree.sha256, /^[a-f0-9]{64}$/);
+      if (u!==pm) {
+        await selectRun(u,run.title);
+        await label(u.p,"对话消息").fill("我是"+roleName[u.role]+"，请核对会话续期范围及验收证据。");
+        await mutate(u.p,btn(u.p,"发送"),"/grill");
+      }
+      await visible(btn(u.p,"确认我的想法"));
+      assert.equal(await u.p.getByLabel("节点 ID",{exact:true}).first().isVisible(),false);
+      if (members.length === all.length && u === pm) {
+        await shot(p, "01-space-members", p.locator(".vn-thread").first());
+      }
+      if (u.mode!=="tiered") {
+        await expand(u.p,"补充想法与本轮授权");
+        await u.p.getByLabel("本轮授权").selectOption(u.mode);
+      }
+      const tree=await mutate(u.p,btn(u.p,"确认我的想法"),"/grill/freeze");
+      assert.equal(tree.delegationMode,u.mode);
+      assert.match(tree.sha256,/^[a-f0-9]{64}$/);
     }
     return run;
   }
-  const run = await newRun("会话续期 · 接口对齐", "统一跨仓续期接口与用户反馈", all);
+  const run=await newRun("统一跨仓会话续期接口与用户反馈",all);
   const detail = () => get("/runs/" + run.id);
   const trees = (await detail()).trees;
   assert.deepEqual([...new Set(trees.flatMap(t => t.nodes.map(n => n.tier)))].sort(), ["DELEGATED", "FLEXIBLE", "HARD", "OPEN_Q"]);
   assert.equal(fx.deliveries.length, 0);
-  const timeline = panel(be.p, "协商时间线");
+  const timeline = be.p.locator(".vn-log");
   const [negotiated] = await Promise.all([
-    mutate(p, btn(p, "开始有界协商"), "/negotiate"),
+    mutate(p, btn(p, "让 AI 自动对齐"), "/negotiate"),
     (async () => {
       try {
         // The remote member sees this query before the initiating browser gets its HTTP response.
-        await visible(timeline.getByText(/CLARIFY_QUERY/));
+        await expand(be.p,"AI 协商明细日志");
+        await visible(timeline.getByText(/询问事实/));
+        await shot(be.p, "03-grill-negotiation");
         await bounded(fx.proxyReached, "member_proxy HTTP");
         await delay(imWindowMs + 1100); // include a full aggregation window and the Host's 1 s dispatcher tick
         assert.equal(fx.deliveries.length, 0);
@@ -282,9 +316,10 @@ async function walkthrough() {
   const state = await detail();
   assert.ok(state.messages.some(m => m.kind === "QUERY_RESPONSE"));
   assert.ok(state.messages.every(m => m.kind !== "ASK_HUMAN" && m.subject !== "主持回合未采纳"));
-  await visible(timeline.getByText(/QUERY_RESPONSE/));
+  await expand(be.p,"AI 协商明细日志");
+  await visible(timeline.getByText(/事实答复/));
   assert.ok(frames.some(e => e.page === be.p && e.runId === run.id && e.kind === "QUERY_RESPONSE"));
-  await shot(be.p, "03-grill-negotiation", timeline);
+  await visible(fe.p.locator(".vn-todo strong").getByText("轮到你了 · 2 项待办"));
   out("四种边界、三种授权、有界协商、跨浏览器 WebSocket 更新；协商期 IM 投递为 0");
   await until(() => new Set(fx.deliveries.map(d => d.platform)).size === 4, "四平台私聊聚合");
   assert.equal(fx.deliveries.length, 4);
@@ -316,35 +351,43 @@ async function walkthrough() {
   const designCard = card(design), finalText = "续期结果在 2 秒内行内提示，失败后显示重试入口。";
   await designCard.getByText("原始证据", { exact: true }).click();
   for (const a of repos.anchors) {
-    const caption = a.kind === "doc" ? "session-prd@1#sec1.1" : a.repoId + "@" + a.commitSha + ":src/session.ts:L" + a.startLine + "-L" + a.endLine;
+    const caption = a.kind === "doc" ? "session-prd · 第 1 版 · sec1.1" : a.repoId + " · src/session.ts 第 " + a.startLine + " 行";
     const link = designCard.getByRole("link", { name: caption, exact: true });
+    if (a.kind === "code") assert.equal(await link.getAttribute("title"),a.commitSha);
     await link.click();
     assert.equal(await design.p.locator(":focus").innerText(), caption);
   }
-  await label(designCard, "决策或反提理由").fill("兼顾续期体验和存量客户端。");
-  await label(designCard, "自定义方案 D").fill("显示续期结果");
+  await expand(designCard,"补充决策理由");
+  await label(designCard, "决策理由").fill("兼顾续期体验和存量客户端。");
+  await designCard.getByText("原始证据", {exact:true}).click();
+  await designCard.getByText("补充决策理由（选填）", {exact:true}).click();
+  await expand(designCard,"自定义折中方案");
+  await label(designCard, "我的折中方案").fill("显示续期结果");
   assert.equal((await mutate(design.p, btn(designCard, "检查方案歧义"), "/custom")).customOptionD.checkStatus, "ambiguous");
-  await label(designCard, "自定义方案 D").fill(finalText);
+  await label(designCard, "我的折中方案").fill(finalText);
   assert.equal((await mutate(design.p, btn(designCard, "检查方案歧义"), "/custom")).customOptionD.checkStatus, "clear");
   await shot(design.p, "04-decision-card", designCard);
   await mutate(design.p, btn(designCard, "确认方案 D 并通知影响方"), "/decision");
   async function decide(u, c, button, reason) {
-    if (reason) await label(card(u, c), "决策或反提理由").fill(reason);
+    if (reason) {
+      if (button==="驳回并说明理由") await label(card(u,c),"反提理由（驳回时必填）").fill(reason);
+      else { await expand(card(u,c),"补充决策理由"); await label(card(u,c),"决策理由").fill(reason); }
+    }
     return mutate(u.p, btn(card(u, c), button), "/decision");
   }
   await decide(pm, ux, "驳回并说明理由", "请确认失败反馈时限。");
-  await decide(design, ux, "采纳所选方案", "优先核验交互。");
+  await decide(design, ux, "采纳此方案", "优先核验交互。");
   const bounced = await decide(fe, ux, "驳回并说明理由", "还需对齐重试入口。");
   assert.equal(bounced.asyncBounceCount, 2);
   assert.equal(bounced.status, "MICRO_SYNC_RECOMMENDED");
   await visible(card(pm).locator("pre").filter({ hasText: "5分钟微对齐简报" }));
-  await label(card(pm), "微对齐最终条款").fill(finalText);
-  await decide(pm, ux, "回录结论并请求确认", "三方确认反馈与重试行为。");
-  await decide(design, ux, "共签此决议");
-  await decide(fe, ux, "共签此决议");
-  await decide(be, api, "采纳所选方案", "依据双仓基线及 PRD 章节确认接口。");
-  await decide(fe, api, "共签此决议");
-  const spec = u => panel(u.p, "权威规范与签收");
+  await label(card(pm), "讨论后的共识").fill(finalText);
+  await decide(pm, ux, "回录共识", "三方确认反馈与重试行为。");
+  await decide(design, ux, "同意并共签");
+  await decide(fe, ux, "同意并共签");
+  await decide(be, api, "采纳此方案", "依据双仓基线及 PRD 章节确认接口。");
+  await decide(fe, api, "同意并共签");
+  const spec = u => panel(u.p, "最终共识确认单");
   for (const u of all) await visible(spec(u));
   const canon = u => spec(u).locator("article > p.vn-verbatim").allTextContents();
   const canonical = await canon(pm);
@@ -356,16 +399,16 @@ async function walkthrough() {
   assert.equal(await spec(be).locator(".vn-relevant").count(), 0);
   assert.deepEqual(await canon(be), canonical);
   await label(spec(be), "高亮与我相关").check();
-  await visible(spec(design).locator(".vn-diff").filter({ hasText: "原边界 · FLEXIBLE" }));
-  for (const [u, side] of [[be, "Give · 我交付"], [fe, "Get · 我依赖"]]) {
-    const checklist = spec(u).locator(".vn-row > div").filter({ hasText: side });
+  await visible(spec(design).locator(".vn-diff").filter({ hasText: "我的原边界 · 偏好" }));
+  for (const [u, side] of [[be, "我交付"], [fe, "我依赖"]]) {
+    const checklist = spec(u).locator(".vn-contracts > div").filter({ hasText: side });
     await checklist.getByText("续期接口", { exact: true }).click();
     await visible(checklist.getByText("POST /api/v2/auth/refresh", { exact: true }));
   }
   await shot(fe.p, "05-zero-translation-spec", spec(fe));
-  const sign = u => mutate(u.p, btn(spec(u), "我已核对原文、让步和契约，显式签收"), "/signoff");
+  const sign = u => mutate(u.p, btn(spec(u), "我已确认，签收"), "/signoff");
   for (const u of all) await sign(u);
-  const frozen = await mutate(p, btn(spec(pm), "冻结 Run 并写入 ADR"), "/freeze");
+  const frozen = await mutate(p, btn(spec(pm), "冻结并开始执行"), "/freeze");
   assert.ok(frozen.gitExport?.changed, frozen.gitExportError);
   const ref = "docs/vibe-git-spec", firstCommit = git(repos.bare, "rev-parse", ref);
   assert.equal(firstCommit, frozen.gitExport.commitSha);
@@ -374,7 +417,7 @@ async function walkthrough() {
   assert.ok(git(repos.bare, "show", ref + ":docs/spec/session.md").includes(finalText));
   const ledger = (await get()).ledger;
   assert.ok(ledger.length && ledger.every(a => files.includes("docs/decisions/" + a.id + ".md")));
-  await btn(p, "现行规范与 ADR").click();
+  await settings(p,"生效规范与历史决议");
   const adr = ledger.find(a => a.decision === finalText);
   await visible(p.locator("#" + adr.id).getByText(finalText, { exact: true }));
   out("方案 D 歧义检查、两次反提与微对齐、规范原文、Give/Get、四人签收、ADR 及 Git 导出");
@@ -408,10 +451,10 @@ async function walkthrough() {
   assert.equal(rejected.status, "BLOCKED");
   assert.deepEqual(rejected.completionEvidence.ownershipViolations, ["README.md"]);
   const execPanel = panel(be.p, "执行任务");
-  await execPanel.getByText("验收证据 · 1 项越界").click();
+  await visible(execPanel.getByText("验收证据 · 1 项越界"));
   await visible(execPanel.getByText("越界 · README.md", { exact: true }));
   assert.equal(await btn(execPanel, "确认本人负责的越界路径").count(), 0);
-  assert.equal(await btn(execPanel, "我已核对证据，确认 DONE").count(), 0);
+  assert.equal(await btn(execPanel, "确认完成").count(), 0);
   git(repos.be, "revert", "--no-edit", "HEAD");
   const handler = join(repos.be, "src/session.ts");
   await writeFile(handler, (await readFile(handler, "utf8")).replace(
@@ -424,22 +467,31 @@ async function walkthrough() {
   const command = valid.completionEvidence.commandResults[0];
   assert.equal(command.command, "node verify.mjs"); assert.equal(command.exitCode, 0); assert.match(command.summary, /refresh contract OK/);
   assert.deepEqual((await detail()).tasks[0].completionEvidence, valid.completionEvidence);
-  await visible(execPanel.getByText("AWAITING_VERIFY", { exact: true }));
+  await visible(execPanel.getByText("待验收", { exact: true }));
   await visible(execPanel.getByText("变更文件 · src/session.ts", { exact: true }));
   await visible(execPanel.getByText("验收证据 · 0 项越界", { exact: true }));
-  await visible(execPanel.getByText(valid.completionEvidence.baseSha + " … " + valid.completionEvidence.headSha, { exact: true }));
+  for(const sha of [valid.completionEvidence.baseSha,valid.completionEvidence.headSha]) await visible(execPanel.getByTitle(sha,{exact:true}).getByText(sha.slice(0,7),{exact:true}));
   await visible(execPanel.getByText(/refresh contract OK/));
   await shot(be.p, "06-execution-guardrails", execPanel);
+  await expand(execPanel,"记录新发现或反馈阻塞");
+  await label(execPanel,"你的发现").fill("需继续观察续期响应时长");
+  assert.equal(await btn(execPanel,"报告交付阻塞").isDisabled(),true);
+  await label(execPanel,"任务 · 交付会话刷新接口").check();
+  const webFinding = await mutate(be.p,btn(execPanel,"记入后续议题"),"/signals");
+  assert.equal(webFinding.kind,"FLAG_FOLLOWUP");
+  assert.ok(webFinding.anchors.length && webFinding.anchors.every(a=>a.kind==="clause" && a.revision>0));
   const followup = await call("vibe_task_flag_followup", { ...task, summary: "研究后续会话指标", anchors: [repos.anchors[2]] });
+  assert.equal(followup.childRunId,webFinding.childRunId);
   assert.equal((await get("/runs/" + followup.childRunId, be)).run.parentRunId, run.id);
   assert.equal((await get("/runs/" + followup.childRunId, be)).run.status, "GRILLING");
   assert.equal((await detail()).run.status, "FROZEN_EXECUTING");
   out("构建版 MCP：真实 Git 越界阻塞、撤销后校验成功、Host 与 Vue 显示同一证据、后续草案");
   console.log("  README.md → BLOCKED；src/session.ts → AWAITING_VERIFY；" + command.command + " exit " + command.exitCode);
 
-  const run2 = await newRun("续期监控 · 耗时采样", "记录刷新耗时", [pm, be]);
-  await btn(be.p, "成员与算力").click();
-  await be.p.getByLabel("主算力").selectOption("codex_local");
+  const run2 = await newRun("记录刷新耗时",[pm,be]);
+  await settings(be.p,"我的资料与 AI 算力");
+  await expand(be.p,"研发本地连接");
+  await be.p.getByLabel("运行位置").selectOption("codex_local");
   await mutate(be.p, btn(be.p, "保存调度设置"), "/me/backend", "PUT");
   await mkdir(env.VIBE_GIT_HOME, { recursive: true });
   await writeFile(join(env.VIBE_GIT_HOME, "codex-model.json"), JSON.stringify({ model: "runner-backend" }), "utf8");
@@ -453,9 +505,9 @@ async function walkthrough() {
     return row && JSON.parse(row.data);
   }, "real runner registration");
   await selectRun(be, run2.title);
-  await mutate(p, btn(p, "开始有界协商"), "/negotiate");
+  await mutate(p, btn(p, "让 AI 自动对齐"), "/negotiate");
   try {
-    await visible(btn(spec(pm), "我已核对原文、让步和契约，显式签收"));
+    await visible(btn(spec(pm), "我已确认，签收"));
   } catch (error) {
     const d = await get("/runs/" + run2.id);
     throw Error("Runner " + d.run.status + ": " + d.messages.map(m => m.body).join(" / ") + " " + runner.log(), { cause: error });
@@ -476,26 +528,36 @@ async function walkthrough() {
   assert.equal(await runner.stop(), 0, runner.log());
   assert.equal(db.prepare("SELECT 1 FROM v30_local_runners WHERE scope=? AND id=?").get(space, session.id), undefined);
   await sign(pm); await sign(be);
-  const blocked = await mutate(p, btn(spec(pm), "冻结 Run 并写入 ADR"), "/freeze");
+  const blocked = await mutate(p, btn(spec(pm), "冻结并开始执行"), "/freeze");
   assert.equal(blocked.status, "OVERLAP_BLOCKED");
   assert.ok(blocked.warnings.find(w => w.conflictingRunId === run.id).ownedPaths.some(path => path.includes("src/**")));
-  await label(p, "设为上游").check();
-  const dependency = await mutate(p, btn(p, "声明依赖"), "/overlap");
+  const dependency = await mutate(p, btn(p, "等上游完成后自动开始"), "/overlap");
   assert.deepEqual(dependency.run.dependsOnRunIds, [run.id]);
   await selectRun(be, run.title);
-  await mutate(be.p, btn(execPanel, "我已核对证据，确认 DONE"), "/done");
+  await mutate(be.p, btn(execPanel, "确认完成"), "/done");
   assert.equal((await detail()).run.status, "COMPLETED");
   const unblocked = await get("/runs/" + run2.id);
   assert.equal(unblocked.run.status, "FROZEN_EXECUTING");
-  await visible(p.locator(".vn-run .vn-head small").filter({ hasText: "已冻结 · 执行中" }).first());
+  await visible(p.locator(".vn-topic-head .vn-eyebrow").filter({ hasText: "交付中" }).first());
   assert.equal(git(repos.bare, "rev-parse", ref + "^"), firstCommit);
   assert.deepEqual((await get()).ledger.filter(a => a.runId === run.id || ledger.some(old => old.id === a.id)), ledger);
   assert.equal(db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type='trigger' AND tbl_name='v30_ledger'").get().n, 3);
   out("真实 Runner 连接、自费作业、跨成员领取拒绝、正常退出；上游 DONE 自动解锁并导出 Run 2");
   console.log("  docs/vibe-git-spec " + git(repos.bare, "rev-parse", ref) + "；跨成员领取 HTTP " + denied.status);
-  await btn(p, "团队治理").click();
-  await visible(panel(p, "私聊投递").getByText(/sent/).first());
-  await shot(p, "07-governance-im", panel(p, "响应闭环"));
+  await settings(p,"通知与团队治理");
+  await visible(panel(p, "私聊投递").getByText("已送达",{exact:true}).first());
+  await shot(p, "07-governance-im", p.locator("#vn-settings-title"));
+  const askRun = await newRun("确认发布窗口", [pm]);
+  await mutate(p, btn(p, "让 AI 自动对齐"), "/negotiate");
+  await btn(p, "新议题").click();
+  await btn(p, "回答助手提问 →").click();
+  await visible(p.locator(".vn-bubble.agent").filter({hasText:"请你确认发布窗口。"}));
+  await label(p, "对话消息").fill("发布窗口定在周五下午。");
+  await mutate(p, btn(p, "发送"), "/reply");
+  const answered = await get("/runs/" + askRun.id);
+  const ask = answered.messages.find(m => m.kind === "ASK_HUMAN");
+  assert.ok(answered.messages.some(m => m.inReplyToId === ask.id && m.kind === "HUMAN_REPLY" && m.body === "发布窗口定在周五下午。"));
+  out("个人待办在未打开议题时仍可一键定位，聊天答复关联原始追问");
   assert.deepEqual([...new Set(fx.turns.map(t => t.role))].sort(), ["ambiguity_checker", "coordinator", "local_grill", "member_proxy"]);
   assert.ok(fx.turns.some(t => t.path === "/v1/responses" && t.bill === "backend"));
   assert.deepEqual(fx.errors, []);
