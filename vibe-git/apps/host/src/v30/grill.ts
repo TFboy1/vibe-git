@@ -89,7 +89,7 @@ export async function interview(
     outputSchema: interviewOutput,
     readOnlyTools,
     maxTokens: 2200,
-    timeoutMs: 45000
+    timeoutMs: 120000
   });
   if (!V.conforms(interviewOutput, result.structuredOutput)) throw invalidState(result.error ?? "访谈未返回有效边界");
   for (const node of result.structuredOutput.nodes) node.supportingAnchors.forEach((a) => assertAnchor(repo, run, a));

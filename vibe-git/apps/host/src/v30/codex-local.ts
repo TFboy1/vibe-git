@@ -84,7 +84,13 @@ function strictShape({ uniqueItems: _unique, ...schema }: Shape): Shape {
   return { ...schema, properties, required: Object.keys(properties), additionalProperties: false };
 }
 function unpack(schema: Shape, value: unknown): unknown {
-  if (schema.patternProperties) return JSON.parse(String(value));
+  if (schema.patternProperties) {
+    const parsed = JSON.parse(String(value));
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return Object.fromEntries(Object.entries(parsed).filter(([, item]) => item !== null && item !== undefined));
+    }
+    return parsed;
+  }
   if (schema.anyOf) {
     const branch = schema.anyOf.find(s => V.conforms(T.Unsafe(strictShape(s)), value));
     if (!branch) throw Error("Codex 输出与协议不符");
@@ -116,7 +122,7 @@ const execute: NonNullable<CodexHooks["exec"]> = async (prompt, schema, model, s
     try {
       const closed = once(child, "close");
       child.stdin.on("error", () => {}); // Early CLI exit closes stdin before the prompt has been written.
-      child.stdin.end("把结果放在 result 字段。未填写的可选字段用 null，工具参数用 JSON 字符串。\n" + prompt, "utf8");
+      child.stdin.end("把结果放在 result 字段。未填写的可选字段用 null；工具参数 JSON 字符串中省略未填字段，不要传 null。\n" + prompt, "utf8");
       const [code] = await closed;
       signal.throwIfAborted();
       if (code !== 0) throw Error("本机 Codex 执行失败");

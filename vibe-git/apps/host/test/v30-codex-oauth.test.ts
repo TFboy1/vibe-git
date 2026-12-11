@@ -197,3 +197,28 @@ it("启用 Codex 保留原有个人密钥备援；登录失效时用本人密钥
   signedIn = true;
   expect((await f.call("/me/codex/activate", "POST")).json().computeBackend.fallback).toBeUndefined();
 });
+
+it("工具参数含 null/冗余字段或单次查证报错时自动清洗并交回模型自愈，不阻断对话", async () => {
+  let step = 0;
+  const exec: NonNullable<CodexHooks["exec"]> = vi.fn(async (prompt) => {
+    step += 1;
+    if (step === 1) {
+      return {
+        tool: "query_central_index",
+        arguments: { mode: "tree", query: null, repoId: null, moduleId: "", path: null, docId: null, limit: 10 }
+      };
+    }
+    if (step === 2) {
+      return { tool: "get_clause", arguments: { clauseId: "NON_EXISTENT" } };
+    }
+    expect(prompt).toContain("记录不存在");
+    return { question: "请问这个需求的核心目标是什么？", nodes: [boundary] };
+  });
+  const f = await fixture({ probe: available, exec });
+  await f.call("/me/codex/activate", "POST");
+  const run = await f.newRun();
+  const res = await f.call("/runs/" + run.id + "/grill", "POST", { input: "你好", mode: "full" });
+  expect(res.statusCode, res.body).toBe(200);
+  expect(res.json().question).toBe("请问这个需求的核心目标是什么？");
+  expect(exec).toHaveBeenCalledTimes(3);
+});

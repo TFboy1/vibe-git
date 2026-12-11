@@ -1,7 +1,7 @@
 import { v30 as V } from "@vibe-git/protocol";
 import { Type as T } from "@sinclair/typebox";
 import { CentralIndex, semanticQuery, textQuery, treeQuery } from "./index-engine.js";
-import { badRequest, forbidden, unavailable } from "../domain/errors.js";
+import { badRequest, DomainError, forbidden, unavailable } from "../domain/errors.js";
 import { check, now, type Repository } from "./repository.js";
 import type { Vault } from "./vault.js";
 import { LocalCodex } from "./codex-local.js";
@@ -137,26 +137,53 @@ export class HostCompute {
       }
       const call = step.structuredOutput;
       if (!allow || !req.readOnlyTools.includes(call.tool)) throw forbidden("该回合未挂载此查询工具");
-      history.push({ call, result: this.query(run, call) });
+      let toolResult: unknown;
+      try {
+        toolResult = this.query(run, call);
+      } catch (error) {
+        if (error instanceof DomainError) toolResult = { error: error.message };
+        else throw error;
+      }
+      history.push({ call, result: toolResult });
     }
+  }
+  private cleanArgs(raw: Record<string, unknown>, allowed?: readonly string[]) {
+    return Object.fromEntries(
+      Object.entries(raw).filter(
+        ([key, value]) =>
+          (!allowed || allowed.includes(key)) &&
+          value !== null &&
+          value !== undefined &&
+          (typeof value !== "string" || value.trim() !== "")
+      )
+    );
   }
   private query(run: V.Run, call: V.ReadOnlyToolCall) {
     const a = call.arguments;
     switch (call.tool) {
       case "query_central_index": {
-        this.repo.event(run.spaceId,run.id,"index.lookup",run.id);
-        const { mode, ...args } = a;
-        if (mode === "tree") return this.index.tree(run.spaceId, check(treeQuery, args));
-        if (mode === "symbol") return this.index.symbol(run.spaceId, check(textQuery, args));
-        if (mode === "semantic") return this.index.semantic(run.spaceId, check(semanticQuery, args));
+        this.repo.event(run.spaceId, run.id, "index.lookup", run.id);
+        const { mode, ...rawArgs } = a;
+        if (mode === "tree")
+          return this.index.tree(run.spaceId, check(treeQuery, this.cleanArgs(rawArgs, ["repoId", "moduleId", "path", "limit"])));
+        if (mode === "symbol")
+          return this.index.symbol(
+            run.spaceId,
+            check(textQuery, this.cleanArgs(rawArgs, ["repoId", "moduleId", "path", "query", "limit", "maxFiles", "maxLines"]))
+          );
+        if (mode === "semantic")
+          return this.index.semantic(
+            run.spaceId,
+            check(semanticQuery, this.cleanArgs(rawArgs, ["repoId", "moduleId", "path", "docId", "query", "limit"]))
+          );
         throw badRequest("未知索引查询类型");
       }
       case "get_clause":
-        return this.repo.get("clauses", run.spaceId, check(V.object({ clauseId: V.str }), a).clauseId);
+        return this.repo.get("clauses", run.spaceId, check(V.object({ clauseId: V.str }), this.cleanArgs(a, ["clauseId"])).clauseId);
       case "get_adr":
-        return this.repo.get("ledger", run.spaceId, check(V.object({ adrId: V.str }), a).adrId);
+        return this.repo.get("ledger", run.spaceId, check(V.object({ adrId: V.str }), this.cleanArgs(a, ["adrId"])).adrId);
       case "get_grill_node": {
-        const args = check(V.object({ grillTreeId: V.str, nodeId: V.str }), a);
+        const args = check(V.object({ grillTreeId: V.str, nodeId: V.str }), this.cleanArgs(a, ["grillTreeId", "nodeId"]));
         return (
           this.repo
             .list("grills", run.id)
