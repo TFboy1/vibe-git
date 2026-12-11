@@ -15,6 +15,7 @@ import { changeMember, checkMemberChange, updateProfile } from "./members.js";
 import { mirrorSettings, updateMirror, type Mirrors } from "./mirror.js";
 import { runReport, runStatus } from "./progress.js";
 import { admin, authorize, policy, updatePolicy } from "./rbac.js";
+import { setSharedComputeEnabled } from "./shared-compute.js";
 import { check, hash, uid, type Repository } from "./repository.js";
 
 const sections = [
@@ -368,11 +369,7 @@ export class SpaceAssistant {
       }
       case "configure_shared_compute": {
         admin(this.repo, m);
-        this.repo.atomic(() => {
-          const space = this.repo.get("spaces", "", s);
-          this.repo.db.prepare("UPDATE v30_spaces SET data=? WHERE scope='' AND id=?").run(JSON.stringify({ ...space, sharedComputeEnabled: action.enabled }), s);
-          this.repo.event(s, null, "space.shared_compute_updated", m.id);
-        });
+        setSharedComputeEnabled(this.repo, s, action.enabled);
         return { text: "已" + (action.enabled ? "开启" : "关闭") + "共享算力。" };
       }
       case "create_invite_link": return this.invite(m, getOrigin);

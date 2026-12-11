@@ -270,6 +270,7 @@ export async function fixtureServers(anchors, cleanup) {
       else if (data.message.includes("删除镜像")) result = {tool:"delete_repo_mirror",repoId:"chat-demo"};
       else if (data.message==="把周宁移出空间") result = {tool:"remove_member",memberId:data.members.find(m=>m.displayName==="周宁").id};
       else if (data.message.includes("解绑飞书机器人")) result = {tool:"unbind_feishu_app"};
+      else if (data.message.includes("关闭共享算力")) result = {tool:"configure_shared_compute",enabled:false};
       else throw Error("未配置的设置请求 " + data.message);
     } else if (data.roles) {
       if (data.objective === "本机订阅协作") await firstInterview.promise;
@@ -371,7 +372,12 @@ if (import.meta.main) {
     });
     assert.ok(res.ok);
     const result = JSON.parse((await res.json()).output[0].content[0].text);
-    if (host && result.nodes) result.nodes = result.nodes.map(n => ({ targetDomain: null, rationale: null, ...n }));
+    if (host && result.nodes) {
+      result.questions ??= null;
+      result.frontierEmpty ??= null;
+      result.pendingBranches ??= null;
+      result.nodes = result.nodes.map(n => ({ targetDomain: null, rationale: null, ...n }));
+    }
     const answer = host ? { result } : result;
     const validate = new Ajv({ strict: false }).compile(schema);
     assert.ok(validate(answer), JSON.stringify(validate.errors));

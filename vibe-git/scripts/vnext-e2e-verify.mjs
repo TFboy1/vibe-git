@@ -264,7 +264,7 @@ async function walkthrough() {
     ]);
     await p.locator(".vn-pending-chat").waitFor({ state: "hidden" });
     assert.equal(exchange.nodes[0].statement, "已有用户保持登录");
-    const tree = await mutate(p,btn(p,"确认我的想法"),"/grill/freeze");
+    const tree = await mutate(p,p.getByRole("button",{name:/确认我的想法$/}),"/grill/freeze");
     const run = await mutate(p,btn(p,"让 AI 自动对齐"),"/negotiate");
     assert.equal(run.status, "AWAITING_SIGNOFF");
     const detail = await (await p.request.get(origin + "/api/v30/spaces/" + enrolled.space.id + "/runs/" + run.id)).json();
@@ -366,6 +366,8 @@ async function walkthrough() {
     await visible(p.locator(".vn-chat"));
     assert.equal(await p.locator(".ai-setup,.vn-chat .vn-connect,.vn-ai-pill").count(), 0);
     if (!invite) {
+      const toggle = await p.request.post(origin + "/api/v30/spaces/" + space + "/assistant", { data: { message: "关闭共享算力" } });
+      assert.equal(toggle.status(), 200);
       await btn(p,"使用引导 / 飞书接入").click();
       await p.getByRole("button",{name:/不用飞书，直接网页/}).click();
       await mutate(p,btn(p,"复制邀请链接发给队友"),"/invites");
@@ -514,7 +516,7 @@ async function walkthrough() {
         await label(u.p,"对话消息").fill(input);
         await checkPending(u.p, input, "/runs/*/grill", () => mutate(u.p,btn(u.p,"发送"),"/grill"));
       }
-      await visible(btn(u.p,"确认我的想法"));
+      await visible(u.p.getByRole("button",{name:/确认我的想法$/}));
       assert.equal(await u.p.getByLabel("节点 ID",{exact:true}).first().isVisible(),false);
       if (members.length === all.length && u === pm) {
         await shot(p, "01-space-members", p.locator(".vn-thread").first());
@@ -524,7 +526,7 @@ async function walkthrough() {
         await expand(u.p,"补充想法与本轮授权");
         await u.p.getByLabel("本轮授权").selectOption(u.mode);
       }
-      const tree=await mutate(u.p,btn(u.p,"确认我的想法"),"/grill/freeze");
+      const tree=await mutate(u.p,u.p.getByRole("button",{name:/确认我的想法$/}),"/grill/freeze");
       assert.equal(tree.delegationMode,u.mode);
       assert.match(tree.sha256,/^[a-f0-9]{64}$/);
       if (members.length === all.length) {
@@ -955,9 +957,9 @@ async function walkthrough() {
   const confirmAt = performance.now();
   clickCard(feishuButtons(welcome).find(b => b.value.action === "onboard_confirm").value);
   const card = await until(() => fsBot.messages.find(m => m.recipient === "ou_pm" && m.type === "interactive" &&
-    feishuButtons(m).some(b => b.value.action === "grill_freeze")), "grill in Feishu");
+    m.content.elements.some(e => e.name === "form_bind_ai")), "ai setup in Feishu");
   const transitions = () => card.updates.map(u => [u.method, u.content.header.title.content]);
-  assert.deepEqual(transitions(), [["POST","正在思考 · 飞书话题测试"], ["PATCH","整理我的想法 · 飞书话题测试"]]);
+  assert.deepEqual(transitions(), [["POST","正在思考 · 飞书话题测试"], ["PATCH","访谈需要 AI · 飞书话题测试"]]);
   assert.equal(fsBot.messages.filter(m => m.recipient === "ou_pm").length, 2);
   sendDm("post", { zh_cn: { content: [[{tag:"text",text:"/help"}]] } });
   const help = await until(()=>fsBot.messages.find(m => m.content.header?.title.content.includes("/help")), "Feishu help");
@@ -971,10 +973,10 @@ async function walkthrough() {
   sendDm("image", {image_key:"img_fixture"});
   await until(() => fsBot.messages.some(m => m.type === "text" && m.content.text.includes("暂时还看不懂图片/语音消息")), "unsupported DM reply");
   out("飞书富文本指令、Markdown 文件下载并索引两个章节、图片私聊回复均已送达");
-  const confirm=feishuButtons(card).find(b=>b.value.action==="grill_freeze");
   const bind=card.content.elements.flatMap(e=>e.elements??[]).find(b=>b.value?.action==="bind_ai").value;
   fsBot.send("card.action.trigger",{operator:{open_id:"ou_pm"},action:{value:bind,form_value:{key:keyFor.get("pm")}}});
-  await until(()=>!card.content.elements.some(e=>e.name==="form_bind_ai"),"personal AI enabled through Feishu");
+  await until(()=>feishuButtons(card).some(b=>b.value.action==="grill_freeze"),"personal AI enabled and initial grill rendered");
+  const confirm=feishuButtons(card).find(b=>b.value.action==="grill_freeze");
   const beforeGrill = card.updates.length, beforeTurns = fx.turns.length, dmAt = performance.now();
   dm("保持老用户登录");
   await until(()=>card.content.elements.flatMap(e=>e.actions??[]).some(b=>b.value.revision && b.value.revision!==confirm.value.revision),"continued interview");

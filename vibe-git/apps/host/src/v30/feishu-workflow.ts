@@ -8,6 +8,7 @@ import { freezeTree, history, interview, saveHistory } from "./grill.js";
 import { humanReply, type Negotiator } from "./negotiation.js";
 import { check, hash, now, Repository, uid } from "./repository.js";
 import { authorize, policy } from "./rbac.js";
+import { hasSharedComputeCandidate } from "./shared-compute.js";
 import { settingInput, type SpaceAssistant } from "./assistant.js";
 import { detachedKey } from "./members.js";
 import { freeze, sign, specView } from "./spec.js";
@@ -736,13 +737,8 @@ export class FeishuWorkflow {
   private grill(c: V.FeishuBridgeConfig, member: V.Member, run: V.Run, mode: FeishuOnboardState["mode"], text: string) {
     return this.withFeedback(c, member, "grill:" + run.id,
       thinkingCard("正在思考 · " + run.title, "助手正在理解你的需求并整理关键边界，请稍候..."), async () => {
-        if (!V.canRunOnHost(member.computeBackend.primary)) {
-          const space = this.repo.get("spaces", "", c.spaceId) as { sharedComputeEnabled?: boolean };
-          const roles = policy(this.repo, c.spaceId).roles;
-          if (space.sharedComputeEnabled === false || !this.repo.activeMembers(c.spaceId).some(m =>
-            (m.id === run.sponsorMemberId || roles[m.id] === "space_admin") && V.canRunOnHost(m.computeBackend.primary))) {
-            return aiSetupCard(run, member.id, "尚未开始 AI 访谈。请连接个人 AI，或请队长配置 AI 并开启共享算力，然后重试。", text);
-          }
+        if (!V.canRunOnHost(member.computeBackend.primary) && !hasSharedComputeCandidate(this.repo, c.spaceId, member.id, run)) {
+          return aiSetupCard(run, member.id, "尚未开始 AI 访谈。请连接个人 AI，或请队长配置 AI 并开启共享算力，然后重试。", text);
         }
         const nextMode = history(this.repo, run, member).length >= 2 ? "full" : mode;
         const draft = await interview(this.repo, this.engine.adapter, run, member, nextMode, text);
