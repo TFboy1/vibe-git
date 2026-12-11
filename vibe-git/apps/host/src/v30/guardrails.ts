@@ -2,6 +2,7 @@ import { v30 as V } from "@vibe-git/protocol";
 import { badRequest, DomainError, forbidden, invalidState } from "../domain/errors.js";
 import { hash, now, uid, type Repository } from "./repository.js";
 import { checkEvidence, freeze, origins, publishSpec } from "./spec.js";
+import { createRun } from "./create-run.js";
 
 const unique = <T>(items: T[]) => [...new Set(items)];
 const sameRepo = (a: V.WorkstreamTask, b: V.WorkstreamTask) => !a.repoId || !b.repoId || a.repoId === b.repoId;
@@ -163,27 +164,11 @@ function executing(run: V.Run) {
 function assignee(task: V.WorkstreamTask, actor: V.Member) {
   if (task.assigneeMemberId !== actor.id) throw forbidden("仅任务负责人可执行");
 }
-function child(repo: Repository, run: V.Run, title: string, objective: string) {
-  const draft: V.Run = {
-    id: uid(),
-    spaceId: run.spaceId,
-    title,
-    objective,
-    parentRunId: run.id,
-    participantMemberIds: run.participantMemberIds,
-    sponsorMemberId: run.sponsorMemberId,
-    negotiationConfig: run.negotiationConfig,
-    dependsOnRunIds: [],
-    status: "GRILLING",
-    createdAt: now(),
-    specSnapshotRevision: 0,
-    currentRound: 0,
-    rounds: [],
-    budget: { usedTokens: 0, warned: false }
-  };
-  repo.put("runs", run.spaceId, draft.id, draft);
-  repo.event(run.spaceId, draft.id, "run.created", draft.id);
-  return draft;
+function child(repo: Repository, run: V.Run, actor: V.Member, title: string, objective: string) {
+  const members = repo.activeMembers(run.spaceId).filter(m => run.participantMemberIds.includes(m.id));
+  const sponsor = members.find(m => m.id === run.sponsorMemberId) ?? actor;
+  return createRun(repo, sponsor, { title, objective, parentRunId: run.id,
+    participantMemberIds: members.map(m => m.id), negotiationConfig: run.negotiationConfig });
 }
 export function signal(
   repo: Repository,
@@ -219,7 +204,7 @@ export function signal(
       previous.objective += "\n" + summary;
       repo.put("runs", run.spaceId, previous.id, previous);
       event.childRunId = previous.id;
-    } else event.childRunId = child(repo, run, run.title + " · 后续", summary).id;
+    } else event.childRunId = child(repo, run, actor, run.title + " · 后续", summary).id;
     task.followUpFlags.push({ id: event.id, summary, anchors, createdAt: event.createdAt });
     repo.put("tasks", run.id, task.id, task);
   }
@@ -240,6 +225,7 @@ export function realign(repo: Repository, run: V.Run, actor: V.Member): V.AbortA
   const replacementRun = child(
     repo,
     run,
+    actor,
     run.title + " · 重对齐",
     [run.objective, ...blockers.map((b) => b.taskId + " · " + b.summary + " " + JSON.stringify(b.anchors))].join("\n")
   );

@@ -8,6 +8,7 @@ import AiSetupPage from "./AiSetupPage.vue";
 import OnboardingGuide from "./OnboardingGuide.vue";
 import { starterPrompts } from "./labels";
 import ChatComposer from "./ChatComposer.vue";
+import AssistantPanel from "./AssistantPanel.vue";
 import MemberSettings from "./MemberSettings.vue";
 import GovernancePanel from "./GovernancePanel.vue";
 import RunWorkbench from "./RunWorkbench.vue";
@@ -70,6 +71,17 @@ const showOwnership = ref(""),
   approval = ref(""),
   retry = ref("");
 let feedbackTimer: ReturnType<typeof setTimeout>;
+const bell = ref<HTMLDetailsElement>();
+async function openNotice(item: (typeof s.notices)[number]) {
+  s.markRead(item.cursor);
+  if (bell.value) bell.value.open = false;
+  s.toast = undefined;
+  if (item.runId) { s.assistantOpen = false; await pickRun(item.runId); }
+}
+async function manageMember(id: string, unlink: boolean) {
+  if (!window.confirm((unlink ? "解绑" : "移出") + "「" + s.name(id) + "」" + (unlink ? "的飞书身份？" : "并撤销其登录？历史决议保留署名。"))) return;
+  await s.act(() => s.api(s.base + "/members/" + encodeURIComponent(id) + (unlink ? "/feishu" : ""), "DELETE"));
+}
 watch(
   () => s.spaceId,
   () => {
@@ -252,6 +264,20 @@ const runName = (id: string) => s.data?.runs.find((r) => r.id === id)?.title ?? 
     </form></template></OnboardingGuide>
     <AiSetupPage v-else-if="!connected && !aiSkipped" :key="skipKey" @skip="skipAi" />
     <div v-else class="vn-layout">
+      <Teleport to="#vn-notifications">
+        <details ref="bell" class="vn-bell vnext" @keydown.esc="bell && (bell.open = false)" @focusout="!bell?.contains(($event.relatedTarget as Node)) && bell && (bell.open = false)">
+          <summary aria-label="团队通知" title="团队通知"><Icon name="bell" :size="19" /><b v-if="s.unread">{{ s.unread > 99 ? '99+' : s.unread }}</b></summary>
+          <section class="vn-notice-pop"><header class="vn-head"><h3>团队通知</h3><button :aria-disabled="!s.unread" @click="s.unread && s.markRead()">全部已读</button></header>
+            <p v-if="!s.notices.length" class="vn-muted">暂时没有新的团队动态。</p>
+            <button v-for="item in s.notices" :key="item.cursor" class="vn-notice-item" :class="{ unread: !item.read }" @click="s.act(() => openNotice(item))">
+              <span>{{ item.text }}<small v-if="item.runId">{{ runName(item.runId) }} ↗</small></span>
+            </button>
+          </section>
+        </details>
+      </Teleport>
+      <div v-if="s.toast" class="vn-live-toast" role="status"><Icon name="bell" :size="16" />
+        <button @click="s.act(() => openNotice(s.toast!))">{{ s.toast.text }}</button><button aria-label="关闭通知提示" @click="s.toast = undefined">×</button>
+      </div>
       <aside class="vn-sidebar">
         <div class="vn-space">
           <span class="vn-space-icon"><Icon name="room" /></span
@@ -386,6 +412,8 @@ const runName = (id: string) => s.data?.runs.find((r) => r.id === id)?.title ?? 
         </div>
         <RunWorkbench v-if="s.detail" :key="s.detail.run.id" />
         <div v-else-if="!s.runId" class="vn-new-chat">
+          <AssistantPanel v-if="s.assistantOpen" />
+          <template v-else>
           <div class="vn-chat-label"><Icon name="agent" :size="17" /> 协作助手</div>
           <div class="vn-welcome">
             <div class="vn-mark"><Icon name="agent" :size="32" /></div>
@@ -393,6 +421,7 @@ const runName = (id: string) => s.data?.runs.find((r) => r.id === id)?.title ?? 
             <p>发一句话开启议题。我会整理你的要求，再和队友的助手核对。</p>
           </div>
           <div class="vn-starters"><button v-for="prompt in starterPrompts" :disabled="!connected || s.busy" @click="s.act(()=>start(prompt))">{{prompt}}</button></div>
+          </template>
           <ChatComposer
             :send="start"
             :disabled="!connected"
@@ -429,6 +458,10 @@ const runName = (id: string) => s.data?.runs.find((r) => r.id === id)?.title ?? 
                   {{ kinds[m.kind] }} · {{ modes[m.defaultDelegationMode] }} ·
                   {{ backends[m.computeBackend.primary.kind] }}
                 </p>
+                <div v-if="s.data.canEditRoles" class="vn-actions">
+                  <button v-if="m.imHandles?.feishu" :disabled="s.busy" @click="manageMember(m.id, true)">解绑成员飞书</button>
+                  <button :disabled="s.busy" @click="manageMember(m.id, false)">移出成员</button>
+                </div>
               </article>
             </details>
             <details class="vn-panel">

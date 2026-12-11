@@ -57,6 +57,27 @@ export const runStatus: Record<V.Run["status"], string> = {
   OVERLAP_BLOCKED: "等待上游议题", FROZEN_EXECUTING: "执行中", COMPLETED: "已完成", ABORTED: "已中止"
 };
 export const thinkingCard = (title: string, detail: string) => card(title, [line(detail)], "wathet");
+export const helpCard = (r: V.AssistantReply) => card("空间设置 · /help", [
+  line(r.text), ...(r.sections ?? []).map(s => line(s.title + "\n" + s.description + "\n试试「" + [s.example, ...(s.more ?? [])].join("」「") + "」")),
+  line("/status 查看进度 · /invite 生成邀请 · /config 加一句设置请求")
+]);
+export const progressCard = (run: V.Run, text: string) => card("团队进度 · " + run.title, [line(text)], "green");
+export function assistantCard(r: V.AssistantReply, memberId: string, target: string) {
+  if (r.sections) return helpCard(r);
+  const value = { memberId, target }, elements: object[] = [line(r.text)];
+  if (r.pendingAction) {
+    const pending = { ...value, pendingId: r.pendingAction.pendingId };
+    elements.push(actions(btn("确认执行", { ...pending, action: "assistant_confirm" }, true), btn("取消", { ...pending, action: "assistant_cancel" })));
+  }
+  if (r.inviteUrl) elements.push(actions({ tag: "button", text: plain("打开邀请链接"), url: r.inviteUrl }));
+  if (r.form) {
+    const body = form("保存设置", { ...value, action: "assistant_form", form: r.form }, []);
+    body.elements.unshift(...V.assistantForms[r.form].map(f => ({ tag: "input", name: f.name, required: !f.optional,
+      label: plain(f.label), placeholder: plain(f.options?.join(" / ") ?? f.label) })));
+    elements.push(body);
+  }
+  return card(r.pendingAction ? "请确认空间操作" : "空间助手", elements, r.pendingAction ? "orange" : "blue");
+}
 export function onboardCard(member: V.Member, state: FeishuOnboardState) {
   const memberId = member.id;
   const preview = Array.from(state.pendingTopic ?? "");

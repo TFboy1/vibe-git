@@ -93,23 +93,26 @@ export function tokenAudit(repo: Repository, space: string, runId?: string): V.T
   };
   let duration = 0,
     samples = 0;
-  for (const run of runs) {
-    const m = metrics(repo, run);
+  // Space settings can use personal compute before the first Run exists.
+  const contexts = [...runs.map(run => run.id), ...(runId ? [] : ["space:" + space])];
+  for (const [i, contextId] of contexts.entries()) {
+    const run = runs[i];
+    const m = run ? metrics(repo, run) : { closure: empty(), duration: 0, samples: 0 };
     const entry = {
-      runId: run.id,
-      tokenBudget: run.negotiationConfig.tokenBudget,
+      runId: contextId,
+      tokenBudget: run?.negotiationConfig.tokenBudget ?? 0,
       budgetedTokens: 0,
       closure: m.closure,
       ...zero()
     };
-    const usage = repo.db.prepare(`SELECT * FROM v30_usage WHERE runId=? ORDER BY createdAt,turnId`).all(run.id);
+    const usage = repo.db.prepare(`SELECT * FROM v30_usage WHERE runId=? ORDER BY createdAt,turnId`).all(contextId);
     for (const row of usage) {
       const member = members.get(String(row.memberId)),
         provider = String(row.provider),
         model = String(row.model);
       if (row.status !== "pending")
         report.turns.push({
-          runId: run.id,
+          runId: contextId,
           memberId: String(row.memberId),
           turnId: String(row.turnId),
           role: String(row.role),
@@ -133,6 +136,7 @@ export function tokenAudit(repo: Repository, space: string, runId?: string): V.T
       if (row.role === "coordinator" || row.role === "member_proxy")
         entry.budgetedTokens += Number(row.input) + Number(row.output);
     }
+    if (!run) continue;
     report.runs.push(entry);
     const audit = repo.db.prepare("SELECT * FROM v30_budget_audit WHERE runId=? ORDER BY threshold").all(run.id);
     report.audit.push(

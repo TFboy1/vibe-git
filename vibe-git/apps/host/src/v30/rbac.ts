@@ -3,7 +3,7 @@ import { forbidden, invalidState } from "../domain/errors.js";
 import type { Repository } from "./repository.js";
 
 export function policy(repo: Repository, space: string): V.SpaceRbacPolicy {
-  const members = repo.list("members", space),
+  const members = repo.activeMembers(space),
     saved = repo.find("rbac", space, space);
   return {
     spaceId: space,
@@ -23,7 +23,7 @@ export function updatePolicy(
     admin(repo, actor);
     const p = policy(repo, actor.spaceId);
     if (change.memberId && change.role) {
-      repo.get("members", p.spaceId, change.memberId);
+      repo.activeMember(p.spaceId, change.memberId);
       p.roles[change.memberId] = change.role;
     }
     if (change.rbacEnabled !== undefined) p.rbacEnabled = change.rbacEnabled;
@@ -34,10 +34,13 @@ export function updatePolicy(
 export function authorize(repo: Repository, m: V.Member, method: string, path: string, body: unknown) {
   const p = policy(repo, m.spaceId),
     role = p.roles[m.id];
+  if (!role) throw forbidden("成员已移出空间");
   if (!p.rbacEnabled || role === "space_admin" || method === "GET" || method === "HEAD") return;
+  // The assistant authenticates here and authorizes the actual selected operation separately.
+  if (method === "POST" && /\/assistant(?:\/confirm)?$/.test(path)) return;
   if (method === "POST" && /\/(index\/(tree|symbol|semantic)|anchors\/validate)$/.test(path)) return;
   if (role === "viewer") throw forbidden("只读成员不能执行此操作");
-  if (/\/(mirrors|git-export|invites|docs)(\/|$)/.test(path)) throw forbidden("空间配置需要管理员权限");
+  if (/\/(mirrors|git-export|invites|docs|members)(\/|$)/.test(path)) throw forbidden("空间配置需要管理员权限");
   if (/\/me$/.test(path)) {
     const profile = body as Partial<V.Member> | undefined;
     for (const key of ["roles", "ownedModuleIds"] as const)

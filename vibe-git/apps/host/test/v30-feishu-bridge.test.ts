@@ -20,6 +20,9 @@ afterEach(async () => {
 type Wire = { id: string; recipient?: string; root?: string; content: EventBody; updates: { method: string; content: EventBody }[] };
 interface Fake {
   historyMessages: EventBody[];
+  groups: EventBody[];
+  invitedBots: EventBody[];
+  invitedUsers: EventBody[];
   origin: string;
   secret: string;
   messages: Wire[];
@@ -82,7 +85,8 @@ async function setup(scenario: "human" | "relay" = "human", register?: RegisterA
       await beforeTurn(data);
       const user = new Headers(init?.headers).get("authorization")!.endsWith("alpha-key") ? "甲" : "乙";
       let output: unknown;
-      if (data.roles) {
+      if (data.currentMemberId) output = { tool: "unbind_feishu_app" };
+      else if (data.roles) {
         const red = {
           id: "red",
           domain: data.roles[0],
@@ -222,7 +226,7 @@ describe("飞书扫码接入", () => {
       appId, createOnly: false, domain: "accounts.feishu.cn",
       appPreset: { name: "Vibe-Git 协作助手", desc: "跨职能 AI 需求对齐与共识签收助手" },
       addons: { preset: false, scopes: { tenant: ["im:message", "im:message:send_as_bot", "im:message.p2p_msg:readonly",
-        "im:message.group_at_msg:readonly", "im:chat:readonly", "contact:user.base:readonly"] },
+        "im:message.group_at_msg:readonly", "im:chat:readonly", "im:chat", "contact:user.base:readonly"] },
         events: { items: { tenant: ["im.message.receive_v1"] } }, callbacks: { items: ["card.action.trigger"] } }
     });
     for (const status of ["slow_down", "polling"] as const) {
@@ -387,11 +391,14 @@ describe("飞书双向协作", () => {
     await f.call("/feishu/connect", "POST");
     for (const text of ["你好", "菜单", "Hello！", "/help", "？"]) await f.push(msgType, dm("ou_guest", text));
     const welcome = f.wire("ou_guest", "onboard_confirm");
-    expect(titles(welcome).map(([method]) => method)).toEqual(["POST", "PATCH", "PATCH", "PATCH", "PATCH"]);
+    expect(titles(welcome).map(([method]) => method)).toEqual(["POST", "PATCH", "PATCH", "PATCH"]);
     expect(buttons(welcome.content).filter(b => b.type === "primary").map(b => b.text.content)).toEqual([
       "产品 / 业务", "快速梳理（推荐 · 1–2 轮）", "智能协商（推荐）", "选好了，下一步输入需求 →"
     ]);
-    expect(f.fake.messages).toHaveLength(1);
+    expect(f.fake.messages).toHaveLength(2);
+    const help = f.fake.messages.find(m => m.content.header.title.content.includes("/help"));
+    expect(JSON.stringify(help?.content)).toContain("规范导出");
+    expect(JSON.stringify(help?.content)).toContain("试试");
     expect(f.runs()).toEqual([]);
     expect(f.beforeTurn).not.toHaveBeenCalled();
   });
@@ -668,6 +675,11 @@ describe("飞书双向协作", () => {
     const confirm = await f.card("ou_b", "grill_freeze");
     expect((await f.click("ou_a", confirm)).toast.type).toBe("error");
     await f.click("ou_b", confirm);
+    const progress = () => f.fake.messages.filter(m => m.content.header?.title.content.startsWith("团队进度"));
+    await vi.waitFor(() => expect(progress()).toHaveLength(2));
+    expect(progress().map(m => m.recipient).sort()).toEqual(["ou_a", "ou_b"]);
+    expect(progress().every(m => JSON.stringify(m.content).includes("已提交 1 / 2"))).toBe(true);
+    const ids = progress().map(m => m.id);
     const lastGrill = f.wire("ou_a", "grill_freeze");
     await f.click("ou_a", await f.card("ou_a", "grill_freeze"));
     const ask = await vi.waitFor(() => {
@@ -676,6 +688,10 @@ describe("飞书双向协作", () => {
       return wire!;
     });
     expect(lastGrill.updates.some(u => u.method === "PATCH" && JSON.stringify(u.content).includes("全员已齐"))).toBe(true);
+    expect(progress().map(m => m.id)).toEqual(ids);
+    expect(progress().every(m => m.updates.at(-1)?.method === "PATCH" && JSON.stringify(m.content).includes("已提交 2 / 2"))).toBe(true);
+    const freezeEvents = (await f.call("/events")).filter((e: EventBody) => e.kind === "grill.frozen");
+    expect(freezeEvents.map((e: EventBody) => e.notice.text)).toEqual([expect.stringContaining("已提交 1 / 2"), expect.stringContaining("已提交 2 / 2")]);
     expect(JSON.stringify(lastGrill.content)).not.toContain("全员已齐");
     await f.push(msgType, dm(ask.recipient!, "菜单"));
     if (replyBy === "协商中断") vi.spyOn(Negotiator.prototype, "drive").mockRejectedValueOnce(Error("模拟协商中断"));
@@ -737,6 +753,9 @@ describe("飞书双向协作", () => {
     });
     await f.click("ou_a", spec);
     await f.click("ou_b", await f.card("ou_b", "sign"));
+    await vi.waitFor(() => expect(progress().every(m => JSON.stringify(m.content).includes("已签收 2 / 2"))).toBe(true));
+    expect(progress().map(m => m.id)).toEqual(ids);
+    expect(progress().every(m => m.updates.some(u => JSON.stringify(u.content).includes("已签收 1 / 2")))).toBe(true);
     await f.click("ou_b", await f.card("ou_b", "freeze"));
     expect(f.run(id).status).toBe("FROZEN_EXECUTING");
     await f.call("/feishu/disconnect", "POST");
@@ -746,10 +765,22 @@ describe("飞书双向协作", () => {
     "%s 仅能完成当前话题的作业，保护 HARD、证据和私聊",
     async (transport) => {
       const f = await setup("relay");
-      await f.config({ agentRelayEnabled: true, agentRelayChatId: "oc_relay", allowExternalAgentReplies: true });
+      await f.config();
       await f.call("/feishu/connect", "POST");
       const link = await f.call("/feishu/link", "POST");
       await f.push(msgType, dm("ou_a", link.command));
+      const group = await f.call("/feishu/relay-group", "POST", { name: "伙伴协商" });
+      expect(group.agentRelayEnabled).toBe(true);
+      expect(f.fake.groups).toMatchObject([{name:"伙伴协商",user_id_list:["ou_a"]}]);
+      expect((await f.call("/feishu/relay-group", "POST")).agentRelayChatId).toBe(group.agentRelayChatId);
+      expect(f.fake.groups).toHaveLength(1);
+      const identity = { sender: { sender_type: "app", id: "cli_external", open_bot_id: "ou_external" } };
+      if (transport === "实时事件") f.fake.historyMessages.push(identity);
+      const bot = await f.call("/feishu/external-bots", "POST", { memberId: f.member.id, appId: "cli_external" });
+      expect(bot.openId).toBe(transport === "实时事件" ? "ou_external" : undefined);
+      expect(f.fake.invitedBots).toEqual([{chatId:group.agentRelayChatId,ids:["cli_external"]}]);
+      f.fake.historyMessages.length = 0;
+      if (transport === "话题历史") f.fake.historyMessages.push(identity);
       await f.call("/me/credential", "PUT", { provider: "openai", model: "gpt-4o-mini", apiKey: "alpha-key" });
       await f.push(msgType, dm("ou_a", "确认兼容性"));
       await f.click("ou_a", await f.card("ou_a", "onboard_confirm"));
@@ -761,14 +792,17 @@ describe("飞书双向协作", () => {
         expect(q).toBeTruthy();
       });
       const query = JSON.parse(q!.content.text.match(/\[VG-AGENT (.*)\]$/s)[1]);
+      expect(q!.content.text).toContain('<at user_id="ou_external">队友助手</at>');
+      expect((await f.call("/feishu/config")).externalBots[0].openId).toBe("ou_external");
+      f.fake.historyMessages.length = 0;
       const [thread] = await f.call("/feishu/threads");
-      expect(thread).toMatchObject({ runId: confirm.runId, chatId: "oc_relay", rootMessageId: q!.root });
+      expect(thread).toMatchObject({ runId: confirm.runId, chatId: group.agentRelayChatId, rootMessageId: q!.root });
       const reply = (change: object = {}, root = q!.root, sender = "ou_external") =>
         f.push(msgType, {
           sender: { sender_type: "app", sender_id: { open_id: sender } },
           message: {
             chat_type: "group",
-            chat_id: "oc_relay",
+            chat_id: group.agentRelayChatId,
             root_id: root,
             message_type: "text",
             content: JSON.stringify({
@@ -832,12 +866,49 @@ describe("飞书双向协作", () => {
           .filter((m) => m.recipient?.startsWith("ou_"))
           .every((m) => !JSON.stringify(m.content).includes("[VG-AGENT"))
       ).toBe(true);
-      expect(f.fake.messages.filter((m) => m.recipient === "oc_relay")).toHaveLength(1);
+      expect(f.fake.messages.filter((m) => m.recipient === group.agentRelayChatId)).toHaveLength(1);
       await f.app.close();
       expect(f.close).toHaveBeenCalledOnce();
     },
     20000
   );
+  it("建群时按飞书上限分批邀请所有已绑定成员，重试复用同一个群", async () => {
+    const f = await setup();
+    await f.config();
+    const bind = f.db.prepare("INSERT INTO v30_feishu_bindings VALUES(?,?,?,?)");
+    for (let i=0; i<53; i++) bind.run(f.space.id,"cli_fe15800000000001","ou_"+i,"member-"+i);
+    const group = await f.call("/feishu/relay-group","POST");
+    expect(f.fake.groups[0]!.user_id_list).toHaveLength(50);
+    expect(f.fake.invitedUsers[0]!.ids).toHaveLength(3);
+    expect(new Set([...f.fake.groups[0]!.user_id_list,...f.fake.invitedUsers[0]!.ids]).size).toBe(53);
+    expect((await f.call("/feishu/relay-group","POST")).agentRelayChatId).toBe(group.agentRelayChatId);
+    expect(f.fake.groups).toHaveLength(1);
+  });
+  it("私聊设置原位确认、取消与释放，其他成员不能确认，第二个空间可以认领", async () => {
+    const f = await setup();
+    await f.connectMember("ou_admin");
+    await f.config({ verificationToken: "fixture-verify", encryptKey: "fixture-encrypt" });
+    await f.call("/feishu/connect", "POST");
+    await f.push(msgType, dm("ou_admin", "解绑飞书机器人"));
+    const cancel = await f.card("ou_admin", "assistant_cancel"), first = f.wire("ou_admin", "assistant_cancel");
+    expect(first.updates.map(u => u.method)).toEqual(["POST", "PATCH"]);
+    expect(first.updates[0]!.content.header.title.content).toContain("正在思考");
+    expect((await f.click("ou_other", cancel)).toast.type).toBe("error");
+    await f.click("ou_admin", cancel);
+    expect((await f.call("/feishu/config")).appId).toBeTruthy();
+    await f.push(msgType, dm("ou_admin", "/config 解绑飞书机器人"));
+    const approve = await f.card("ou_admin", "assistant_confirm");
+    await f.click("ou_admin", approve);
+    const config = await f.call("/feishu/config");
+    expect(config).toMatchObject({status:"disconnected",hasAppSecret:false,hasEncryptKey:false,hasVerificationToken:false});
+    expect(config.appId).toBe("");
+    expect(f.db.prepare("SELECT 1 FROM v30_feishu_bindings WHERE spaceId=?").get(f.space.id)).toBeUndefined();
+    expect(f.db.prepare("SELECT 1 FROM v30_vault WHERE memberId LIKE ?").get("feishu:" + f.space.id + ":%")).toBeUndefined();
+    const other = await f.app.inject({ method:"POST", url:"/api/v30/spaces", payload:{name:"新的团队",profile} });
+    const rebound = await f.app.inject({ method:"PUT", url:"/api/v30/spaces/"+other.json().space.id+"/feishu/config",
+      headers:{cookie:String(other.headers["set-cookie"]).split(";")[0]!}, payload:{appId:"cli_fe15800000000001",appSecret:f.fake.secret,apiBaseUrl:f.fake.origin} });
+    expect(rebound.statusCode, rebound.body).toBe(200);
+  });
   it("长规范按字节分页，逐字保留条款并在最后一页签收", () => {
     const canonicalText = "保留 🚀 与换行。\n".repeat(4700);
     const spec: V.ZeroTranslationSpecView = {

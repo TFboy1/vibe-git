@@ -110,7 +110,7 @@ const frame = protobuf.parse(`syntax="proto2"; message Header {required string k
   repeated Header headers=5;optional bytes payload=8;}`).root.lookupType("Frame");
 export async function fakeFeishu() {
   const messages = [], requests = [], historyMessages = [], secret = "fake-"+randomUUID(), token = randomUUID();
-  const codes = new Map();
+  const codes = new Map(), groups = [], invitedBots = [], invitedUsers = [];
   const socket = new WebSocketServer({noServer:true});
   const server = createServer(async (req,res) => {
     const url = new URL(req.url,"http://localhost"), raw = await text(req);
@@ -142,8 +142,17 @@ export async function fakeFeishu() {
       else Object.assign(result,{tenant_access_token:token,expire:7200});
     } else if(req.headers.authorization!=="Bearer "+token) result.code=2;
     else if(url.pathname.endsWith("/bot/v3/info/")) result.bot={open_id:"ou_host",app_name:"共识助手"};
-    else if(url.pathname.endsWith("/chats")) result.data=url.searchParams.get("page_token")==="next"
-      ? {has_more:false,items:[{chat_id:"oc_project",name:"项目讨论群"}]}
+    else if(req.method === "POST" && url.pathname.endsWith("/chats")) {
+      assert.equal(url.searchParams.get("user_id_type"), "open_id");
+      const chat_id = "oc_auto_" + groups.length;
+      groups.push({ ...body, chat_id }); result.data = {chat_id};
+    } else if(req.method === "POST" && /\/chats\/[^/]+\/members$/.test(url.pathname)) {
+      const idType=url.searchParams.get("member_id_type");
+      assert.ok(["open_id","app_id"].includes(idType));
+      (idType==="app_id" ? invitedBots : invitedUsers).push({chatId:url.pathname.split("/").at(-2), ids:body.id_list});
+      result.data = {invalid_id_list: body.id_list.filter(id => id === "cli_invalid")};
+    } else if(url.pathname.endsWith("/chats")) result.data=url.searchParams.get("page_token")==="next"
+      ? {has_more:false,items:[{chat_id:"oc_project",name:"项目讨论群"}, ...groups]}
       : {has_more:true,page_token:"next",items:[{chat_id:"oc_relay",name:"Agent 协商专用群",description:"团队机器人话题"}]};
     else if(url.pathname.includes("/contact/v3/users/")) result.data={user:{name:"飞书队友"}};
     else if(req.method==="GET") result.data={items:historyMessages};
@@ -170,7 +179,7 @@ export async function fakeFeishu() {
     const headers=Object.entries({type:"event",message_id:id,sum:"1",seq:"0"}).map(([key,value])=>({key,value}));
     [...socket.clients][0].send(frame.encode({seq:1,log:1,service:1,method:1,headers,payload:Buffer.from(JSON.stringify(body))}).finish());
   }
-  return {origin:"http://127.0.0.1:"+server.address().port,secret,requests,messages,historyMessages,send,
+  return {origin:"http://127.0.0.1:"+server.address().port,secret,requests,messages,historyMessages,groups,invitedBots,invitedUsers,send,
     confirmScan(url) {
       const user = new URL(url).searchParams.get("user_code");
       const code = [...codes.values()].find(c => c.user === user);
@@ -208,7 +217,15 @@ export async function fixtureServers(anchors, cleanup) {
       .replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&")) : JSON.parse(raw);
     const second = data.objective?.includes("耗时");
     let role, bill, result;
-    if (data.roles) {
+    if (data.currentMemberId && data.message) {
+      role = "space_assistant"; bill = data.profile.roles[0];
+      if (data.message.startsWith("同步")) result = {tool:"sync_repo_mirrors",repoId:"demo-fe"};
+      else if (data.message.startsWith("添加仓库 ")) result = {tool:"add_repo_mirror",repoId:"chat-demo",remote:data.message.slice("添加仓库 ".length)};
+      else if (data.message.includes("删除镜像")) result = {tool:"delete_repo_mirror",repoId:"chat-demo"};
+      else if (data.message==="把周宁移出空间") result = {tool:"remove_member",memberId:data.members.find(m=>m.displayName==="周宁").id};
+      else if (data.message.includes("解绑飞书机器人")) result = {tool:"unbind_feishu_app"};
+      else throw Error("未配置的设置请求 " + data.message);
+    } else if (data.roles) {
       role = "local_grill"; bill = data.roles[0];
       result = { question: "请确认验收条件与以下基线证据。", nodes: ["飞书话题测试","本机订阅协作"].includes(data.objective) ? boundaries(bill,false,[]).slice(0,1) : boundaries(bill, second, anchors) };
     } else if (data.phase) {

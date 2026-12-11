@@ -13,6 +13,7 @@ import {
   signal
 } from "./guardrails.js";
 import { freezeTree } from "./grill.js";
+import { backendInput, selectBackend } from "./compute.js";
 import type { GitExporter } from "./git-export.js";
 import type { Negotiator } from "./negotiation.js";
 import { check, hash, type Repository } from "./repository.js";
@@ -52,29 +53,7 @@ export function executionRoutes(
     return { memberId: m.id, spaceId: m.spaceId, token: repo.issue(m.spaceId, m.id) };
   });
   app.put<Path>(space + "/me/backend", async (q) => {
-    const m = me(q),
-      b = check(
-        V.object({
-          kind: V.ComputeBackendSpec.properties.kind,
-          orcaAgentId: T.Optional(V.str),
-          orcaEnvironment: T.Optional(V.str),
-          fallback: T.Boolean()
-        }),
-        q.body
-      );
-    const byok =
-      repo.find("byok_configs", m.spaceId, m.id) ??
-      (m.computeBackend.primary.kind === "api_key" ? m.computeBackend.primary : undefined);
-    if ((b.fallback || b.kind === "api_key") && !byok?.credentialVaultRef) throw badRequest("请先绑定本人 BYOK");
-    const { fallback, ...local } = b;
-    if (local.kind === "orca_orchestration" && !local.orcaAgentId) throw badRequest("缺少 Orca agent ID");
-    if (byok?.credentialVaultRef) repo.put("byok_configs", m.spaceId, m.id, byok);
-    m.computeBackend = {
-      primary: b.kind === "api_key" ? byok! : local,
-      ...(fallback && b.kind !== "api_key" ? { fallback: byok! } : {})
-    };
-    repo.put("members", m.spaceId, m.id, m);
-    repo.event(m.spaceId, null, "member.updated", m.id);
+    const m = selectBackend(repo, me(q), check(backendInput, q.body));
     d.tick();
     return m;
   });

@@ -17,6 +17,11 @@ import { FeishuWorkflow } from "./feishu-workflow.js";
 import type { Negotiator } from "./negotiation.js";
 import type { GitExporter } from "./git-export.js";
 import type { Vault } from "./vault.js";
+import { FeishuRegisterManager, type RegisterApp } from "./feishu-register.js";
+import { SpaceAssistant } from "./assistant.js";
+import type { Mirrors } from "./mirror.js";
+import type { ImGateway } from "./im-gateway.js";
+import { admin } from "./rbac.js";
 
 const fields = ["appSecret", "verificationToken", "encryptKey"] as const;
 export const configInput = T.Partial(
@@ -49,11 +54,13 @@ const watched = new Set([
   "run.frozen"
 ]);
 type Work =
-  | { type: "out"; kind: string; runId: string; entity: string }
+  | { type: "out"; kind: string; runId: string; entity: string; notice?: V.SpaceNotice }
   | { type: "in"; kind: string; event: EventBody };
 const accepted = { toast: { type: "info", content: "正在处理，结果将更新到卡片" } };
 export class FeishuBridge {
   readonly workflow: FeishuWorkflow;
+  readonly registration: FeishuRegisterManager;
+  readonly assistant: SpaceAssistant;
   private clients = new Map<string, FeishuApi>();
   private sockets = new Map<string, ReturnType<WsFactory>>();
   private connections = new Map<string, Promise<V.FeishuBridgeConfig>>();
@@ -67,9 +74,12 @@ export class FeishuBridge {
     private vault: Vault,
     engine: Negotiator,
     exporter: GitExporter,
-    private factory: WsFactory = officialWs
+    mirrors: Mirrors, gateway: ImGateway,
+    private factory: WsFactory = officialWs, registerApp?: RegisterApp
   ) {
-    this.workflow = new FeishuWorkflow(repo, engine, vault, exporter, (s) => this.api(s));
+    this.registration = new FeishuRegisterManager(this, registerApp);
+    this.assistant = new SpaceAssistant(repo, engine.adapter, mirrors, exporter, this, gateway);
+    this.workflow = new FeishuWorkflow(repo, engine, vault, exporter, (s) => this.api(s), this.assistant);
     repo.bus.on("workflow", this.observe);
     this.timer = setInterval(() => this.tick(), 10000).unref();
     for (const c of this.configs()) {
@@ -133,6 +143,11 @@ export class FeishuBridge {
     }
     this.clients.delete(space);
     return this.repo.atomic(() => {
+      if (identityChange || (input.agentRelayChatId !== undefined && input.agentRelayChatId !== c.agentRelayChatId)) {
+        delete c.externalBots;
+        this.repo.db.prepare("DELETE FROM v30_feishu_threads WHERE scope=?").run(space);
+        this.repo.db.prepare("DELETE FROM v30_feishu_events WHERE spaceId=? AND id LIKE 'relay-create:%'").run(space);
+      }
       Object.assign(c, publicFields);
       if (!c.agentRelayChatId) {
         delete c.agentRelayChatId;
@@ -179,6 +194,73 @@ export class FeishuBridge {
     this.stopSocket(space);
     this.clients.delete(space);
     return this.store({ ...this.config(space), enabled: false, status: "disconnected" });
+  }
+  unbind(actor: V.Member) {
+    admin(this.repo, actor);
+    const space = actor.spaceId, db = this.repo.db;
+    this.registration.cancelPending(space);
+    this.stopSocket(space);
+    this.clients.delete(space);
+    return this.repo.atomic(() => {
+      for (const member of this.repo.activeMembers(space)) {
+        if (!member.imHandles?.feishu) continue;
+        delete member.imHandles.feishu;
+        this.repo.put("members", space, member.id, member);
+      }
+      for (const field of fields) this.vault.remove(vaultId(space, field));
+      for (const table of ["bindings", "events", "cards"])
+        db.prepare("DELETE FROM v30_feishu_" + table + " WHERE spaceId=?").run(space);
+      db.prepare("DELETE FROM v30_feishu_threads WHERE scope=?").run(space);
+      db.prepare("DELETE FROM v30_feishu_configs WHERE scope=?").run(space);
+      db.prepare("DELETE FROM v30_assistant_pending WHERE spaceId=? AND json_extract(action,'$.action.tool')='unbind_feishu_app'").run(space);
+      this.repo.event(space, null, "feishu.unbound", space);
+      return this.config(space);
+    });
+  }
+  async createRelayGroup(actor: V.Member, input: Static<typeof V.relayInput>) {
+    admin(this.repo, actor);
+    const space = actor.spaceId, config = this.config(space);
+    if (config.agentRelayEnabled && config.agentRelayChatId) return config;
+    const api = this.api(space);
+    const db = this.repo.db, checkpoint = "relay-create:" + config.appId;
+    const members = db.prepare("SELECT openId FROM v30_feishu_bindings WHERE spaceId=? AND appId=? ORDER BY openId").all(space, config.appId).map(r => String(r.openId));
+    const name = input.name ?? (this.repo.get("spaces", "", space).name.slice(0, 40) + " · Agent 协商群");
+    const saved = db.prepare("SELECT data FROM v30_feishu_events WHERE spaceId=? AND id=?").get(space, checkpoint);
+    const chatId: string = saved ? JSON.parse(String(saved.data)).chatId
+      : await api.createGroup(name, members.slice(0,50), hash(space + ":" + config.appId + ":relay").slice(0, 32));
+    if (this.clients.get(space) !== api) throw invalidState("机器人配置已变更，请刷新协商群");
+    if (saved || members.length > 50) {
+      db.prepare("INSERT INTO v30_feishu_events VALUES(?,?,?) ON CONFLICT(spaceId,id) DO NOTHING").run(space, checkpoint, JSON.stringify({chatId}));
+      // Feishu caps creation at 50 invitees. On a retry, membership additions are idempotent.
+      for (let i=saved ? 0 : 50; i<members.length; i+=50) await api.addGroupMembers(chatId, "open_id", members.slice(i,i+50));
+    }
+    admin(this.repo, actor);
+    if (this.clients.get(space) !== api) throw invalidState("机器人配置已变更，请刷新协商群");
+    return this.repo.atomic(() => {
+      db.prepare("DELETE FROM v30_feishu_events WHERE spaceId=? AND id=?").run(space, checkpoint);
+      return this.store({ ...this.config(space), agentRelayEnabled: true, agentRelayChatId: chatId });
+    });
+  }
+  async inviteBot(actor: V.Member, input: Static<typeof V.botInput>) {
+    admin(this.repo, actor);
+    const space = actor.spaceId, c = this.config(space);
+    this.repo.activeMember(space, input.memberId);
+    if (!c.agentRelayEnabled || !c.agentRelayChatId) throw invalidState("请先创建或选择协商群");
+    if (input.appId === c.appId) throw badRequest("请输入队友的机器人应用 ID");
+    const api = this.api(space);
+    await api.addBotToGroup(c.agentRelayChatId, input.appId);
+    const known = this.configs().find(config => config.appId === input.appId && apiOrigin(config.apiBaseUrl) === api.origin);
+    const openId = input.openId ?? known?.botOpenId ?? await api.botOpenId(c.agentRelayChatId, input.appId).catch(() => undefined);
+    admin(this.repo, actor);
+    this.repo.activeMember(space, input.memberId);
+    const current = this.config(space);
+    if (this.clients.get(space) !== api || c.agentRelayChatId !== current.agentRelayChatId) throw invalidState("协商群已切换，请重新邀请");
+    const bots = current.externalBots ?? [];
+    const existing = bots.find(b => b.appId === input.appId);
+    if (existing && existing.memberId !== input.memberId) throw invalidState("该机器人已经关联其他队友");
+    const bot = { ...existing, ...input, ...(openId ? { openId } : {}) };
+    this.store({ ...current, allowExternalAgentReplies: true, externalBots: [...bots.filter(b => b.memberId !== input.memberId), bot] });
+    return bot;
   }
   async connect(space: string, onTested?: (result: Awaited<ReturnType<FeishuApi["test"]>>) => void) {
     const old = this.connections.get(space);
@@ -275,9 +357,12 @@ export class FeishuBridge {
         ? { operator: event.operator, action: event.action, context: event.context }
         : { message: event.message, sender: event.sender };
     const work: Work = { type: "in", kind, event: clean };
-    const sensitive =
-      clean.action?.value?.action === "bind_ai" ||
-      (typeof clean.message?.content === "string" && clean.message.content.includes("绑定"));
+    let dmText = "";
+    if (clean.message?.chat_type === "p2p" && clean.message.message_type === "text") {
+      try { dmText = JSON.parse(clean.message.content).text ?? ""; } catch { /* The workflow validates malformed messages. */ }
+    }
+    const sensitive = ["bind_ai", "assistant_form"].includes(clean.action?.value?.action)
+      || (typeof dmText === "string" && (/^绑定\s/.test(dmText) || V.isSettingsMessage(dmText)));
     const task = this.enqueue(space, "in:" + config.appId + ":" + id, work, sensitive);
     let timer: NodeJS.Timeout | undefined;
     try {
@@ -291,12 +376,12 @@ export class FeishuBridge {
       clearTimeout(timer);
     }
   }
-  private observe = (space: string, runId: string | null, kind: string, entity: string, cursor: number) => {
+  private observe = (space: string, runId: string | null, kind: string, entity: string, cursor: number, notice?: V.SpaceNotice) => {
     if (!runId || this.closing || !(watched.has(kind) || kind.startsWith("card."))) return;
     const c = this.repo.find("feishu_configs", space, space);
     if (!c?.enabled) return;
     const id = "out:" + c.appId + ":" + cursor,
-      work: Work = { type: "out", kind, entity, runId };
+      work: Work = { type: "out", kind, entity, runId, ...(notice ? { notice } : {}) };
     this.repo.db.prepare("INSERT INTO v30_feishu_events VALUES(?,?,?)").run(space, id, JSON.stringify({ work }));
     afterCommit(this.repo.db, () => {
       void this.enqueue(space, id, work).catch(() => {});
@@ -334,7 +419,7 @@ export class FeishuBridge {
         try {
           const result =
             work.type === "out"
-              ? await this.workflow.workflow(c, work.runId, work.kind, work.entity)
+              ? await this.workflow.workflow(c, work.runId, work.kind, work.entity, work.notice)
               : await this.workflow.receive(c, work.kind, work.event);
           store({ done: true, result });
           return result ?? {};
@@ -382,7 +467,7 @@ export class FeishuBridge {
         await this.receive(c.spaceId, {
           header: { event_id: "history:" + m.message_id, event_type: "im.message.receive_v1" },
           event: {
-            sender: { sender_type: "app", sender_id: { open_id: m.sender.id } },
+            sender: { sender_type: "app", sender_id: { app_id: m.sender.id, open_id: m.sender.open_bot_id } },
             message: {
               ...m,
               chat_id: t.chatId,
@@ -448,6 +533,7 @@ export class FeishuBridge {
   }
   async close() {
     this.closing = true;
+    this.registration.close();
     clearInterval(this.timer);
     this.repo.bus.off("workflow", this.observe);
     const pending = [...this.connections.values()];

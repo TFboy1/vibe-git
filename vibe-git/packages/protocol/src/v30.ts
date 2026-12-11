@@ -1,5 +1,6 @@
 import { Type as T, type Static, type TProperties, type TSchema } from "@sinclair/typebox";
 import { Ajv, type ValidateFunction } from "ajv";
+export * from "./v30-assistant.js";
 
 // Each exported schema is also the source of its wire type.
 export const object = <P extends TProperties>(properties: P) => T.Object(properties, { additionalProperties: false });
@@ -185,6 +186,7 @@ export type LegacyV20MigrationResult = Static<typeof LegacyV20MigrationResult>;
 
 export const Space = object({ id: str, name: str, createdAt: str });
 export type Space = Static<typeof Space>;
+export interface SpaceNotice { text: string; actorId?: string; audience?: string[] }
 export const MemberProfile = object({
   displayName: str,
   kind: choice("code", "stakeholder"),
@@ -198,9 +200,11 @@ export const MemberProfile = object({
 export const Member = object({
   id: str,
   spaceId: str,
+  removedAt: optional(str),
   ...MemberProfile.properties,
   computeBackend: MemberComputeBackendConfig
 });
+export type MemberProfile = Static<typeof MemberProfile>;
 export type Member = Static<typeof Member>;
 export const FactAnchor = T.Union([
   object({ kind: T.Literal("clause"), clauseId: str, revision: positive }),
@@ -290,14 +294,18 @@ export const FeishuBridgeConfig = object({
   hasAppSecret: T.Boolean(), hasVerificationToken: T.Boolean(), hasEncryptKey: T.Boolean(),
   apiBaseUrl: optional(str), agentRelayEnabled: T.Boolean(), agentRelayChatId: optional(str),
   allowExternalAgentReplies: T.Boolean(), status: FeishuBridgeStatus,
-  botOpenId: optional(str), botName: optional(str), lastConnectedAt: optional(str), lastError: optional(str)
+  botOpenId: optional(str), botName: optional(str), lastConnectedAt: optional(str), lastError: optional(str),
+  externalBots: optional(T.Array(object({ memberId: str, appId: str, openId: optional(str) })))
 });
 export type FeishuBridgeConfig = Static<typeof FeishuBridgeConfig>;
 export const FeishuChatSummary = object({ chatId: str, name: str, description: optional(str) });
+export const relayInput = object({ name: optional(T.String({ minLength: 1, maxLength: 60 })) });
+export const botInput = object({ memberId: str, appId: T.String({ pattern: "^cli_[A-Za-z0-9_]{1,64}$" }),
+  openId: optional(T.String({ pattern: "^ou_[A-Za-z0-9_]{1,128}$" })) });
 export type FeishuChatSummary = Static<typeof FeishuChatSummary>;
 export const feishuTenantScopes = [
   "im:message", "im:message:send_as_bot", "im:message.p2p_msg:readonly",
-  "im:message.group_at_msg:readonly", "im:chat:readonly", "contact:user.base:readonly"
+  "im:message.group_at_msg:readonly", "im:chat:readonly", "im:chat", "contact:user.base:readonly"
 ];
 export const FeishuDomain = choice("feishu", "lark");
 export const FeishuRegisterSession = object({
@@ -640,7 +648,7 @@ export const ComputeTurnRequest = object({
   targetActorMemberId: str,
   sponsorMemberId: optional(str),
   humanReply: optional(object({ turnId: str, answer: str })),
-  actorRole: choice("coordinator", "member_proxy", "local_grill", "ambiguity_checker"),
+  actorRole: choice("coordinator", "member_proxy", "local_grill", "ambiguity_checker", "space_assistant"),
   systemPrompt: str,
   inputPayload: T.Unknown(),
   outputSchema: T.Record(T.String(), T.Unknown()),

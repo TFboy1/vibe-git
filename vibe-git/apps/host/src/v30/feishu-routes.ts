@@ -1,19 +1,17 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import type { v30 as V } from "@vibe-git/protocol";
+import { v30 as V } from "@vibe-git/protocol";
 import { badRequest } from "../domain/errors.js";
 import { FeishuBridge, configInput } from "./feishu-bridge.js";
-import { FeishuRegisterManager, registerInput, type RegisterApp } from "./feishu-register.js";
+import { registerInput } from "./feishu-register.js";
 import type { Path } from "./execution-routes.js";
 import { check } from "./repository.js";
 import { admin } from "./rbac.js";
 export async function feishuRoutes(
   app: FastifyInstance,
   bridge: FeishuBridge,
-  me: (q: FastifyRequest<Path>) => V.Member,
-  registerApp?: RegisterApp
+  me: (q: FastifyRequest<Path>) => V.Member
 ) {
-  const registration = new FeishuRegisterManager(bridge, registerApp);
-  app.addHook("onClose", async () => registration.close());
+  const registration = bridge.registration;
   const base = "/spaces/:spaceId/feishu",
     adminMember = (q: FastifyRequest<Path>) => {
       const m = me(q);
@@ -22,6 +20,9 @@ export async function feishuRoutes(
     },
     manager = (q: FastifyRequest<Path>) => adminMember(q).spaceId;
   const register = base + "/register";
+  app.post<Path>(base + "/unbind", async q => bridge.unbind(me(q)));
+  app.post<Path>(base + "/relay-group", async q => bridge.createRelayGroup(me(q), check(V.relayInput, q.body ?? {})));
+  app.post<Path>(base + "/external-bots", async q => bridge.inviteBot(me(q), check(V.botInput, q.body)));
   app.post<Path>(register + "/start", async (q, reply) => {
     reply.header("Cache-Control", "no-store");
     return registration.start(adminMember(q), check(registerInput, q.body ?? {}));

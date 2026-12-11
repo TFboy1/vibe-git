@@ -1,7 +1,8 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { v30 as V } from "@vibe-git/protocol";
-import { git, gitBytes, validRemote } from "./git.js";
+import { git, gitBytes, validBranch, validRemote } from "./git.js";
+import { Type as T } from "@sinclair/typebox";
 import { type Repository } from "./repository.js";
 
 function moduleFile(id: string) {
@@ -50,11 +51,18 @@ function render(repo: Repository, space: string) {
   }
   return files;
 }
+export const exportInput = V.object({ remote: V.str, branch: T.Optional(V.str), autoExport: T.Boolean() });
 export class GitExporter {
   private jobs = new Map<string, Promise<V.GitExportResult>>();
   constructor(private repo: Repository) {}
   config(space: string) {
     return this.repo.find("git_exports", space, space);
+  }
+  configure(spaceId: string, input: typeof exportInput.static) {
+    return this.repo.put("git_exports", spaceId, spaceId, {
+      spaceId, remote: validRemote(input.remote, this.repo.dataDir),
+      branch: validBranch(input.branch ?? "docs/vibe-git-spec"), autoExport: input.autoExport
+    });
   }
   async afterFreeze<T extends object>(space: string, result: T, frozen: boolean) {
     if (!frozen || !this.config(space)?.autoExport) return result;

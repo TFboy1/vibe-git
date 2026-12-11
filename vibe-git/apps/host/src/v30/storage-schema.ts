@@ -35,6 +35,8 @@ const relations = (
       CREATE TABLE IF NOT EXISTS v30_index_chunks(spaceId TEXT,kind TEXT,sourceId TEXT,citation TEXT,anchor TEXT,body TEXT,terms TEXT,
         embedding TEXT, externalEmbedding TEXT, part INTEGER, ${postgres ? "rowid BIGSERIAL," : ""} PRIMARY KEY(spaceId,kind,sourceId,citation,part));
       CREATE TABLE IF NOT EXISTS v30_feishu_events(spaceId TEXT, id TEXT, data TEXT NOT NULL, PRIMARY KEY(spaceId,id));
+      CREATE TABLE IF NOT EXISTS v30_assistant_pending(id TEXT PRIMARY KEY, spaceId TEXT NOT NULL, memberId TEXT NOT NULL,
+        expiresAt BIGINT NOT NULL, action TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS v30_feishu_bindings(spaceId TEXT, appId TEXT, openId TEXT, memberId TEXT NOT NULL,
         PRIMARY KEY(spaceId,appId,openId), UNIQUE(spaceId,appId,memberId));
       CREATE TABLE IF NOT EXISTS v30_feishu_cards(spaceId TEXT, target TEXT, appId TEXT NOT NULL, recipient TEXT NOT NULL,
@@ -44,6 +46,7 @@ const relations = (
       CREATE TABLE IF NOT EXISTS v30_vault(memberId TEXT PRIMARY KEY, wrapped TEXT NOT NULL, ciphertext TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS v30_events(cursor ${postgres ? "BIGSERIAL PRIMARY KEY" : "INTEGER PRIMARY KEY AUTOINCREMENT"}, spaceId TEXT NOT NULL,runId TEXT,kind TEXT NOT NULL,entityId TEXT NOT NULL,createdAt TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS v30_events_space ON v30_events(spaceId,cursor);
+      CREATE TABLE IF NOT EXISTS v30_event_notices(cursor BIGINT PRIMARY KEY, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS v30_usage(turnId TEXT PRIMARY KEY,runId TEXT NOT NULL,memberId TEXT NOT NULL,role TEXT NOT NULL,
         provider TEXT NOT NULL,model TEXT NOT NULL,input INTEGER NOT NULL,output INTEGER NOT NULL,status TEXT NOT NULL,createdAt TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS v30_usage_run ON v30_usage(runId,role);

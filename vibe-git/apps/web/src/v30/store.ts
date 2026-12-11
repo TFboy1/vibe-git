@@ -19,6 +19,8 @@ async function api<T>(path: string, method: Verb = "GET", body?: unknown, bearer
   return data;
 }
 export interface SpaceData {
+  eventCursor: number;
+  formerMemberNames?: Record<string, string>;
   canEditRoles: boolean;
   canManageFeishu: boolean;
   ownershipReviews: { runId: string; taskId: string; title: string; headSha: string; paths: string[] }[];
@@ -69,6 +71,31 @@ export const useVNext = defineStore("v30", () => {
     busy = ref(false),
     live = ref(false);
   const grilling = ref(false);
+  const assistantOpen = ref(false), replies = ref<V.AssistantReply[]>([]);
+  type Notice = { cursor: number; runId: string | null; text: string; read: boolean };
+  const notices = ref<Notice[]>([]), toast = ref<Notice>(), unread = computed(() => notices.value.filter(n => !n.read).length);
+  let toastTimer: ReturnType<typeof setTimeout> | undefined;
+  const feedKey = () => "vn-feed:" + spaceId.value + ":" + data.value?.member.id;
+  function saveFeed() {
+    try { sessionStorage.setItem(feedKey(), JSON.stringify({ position, items: notices.value })); } catch { /* In-memory feed stays usable. */ }
+  }
+  function markRead(cursor?: number) {
+    for (const item of notices.value) if (cursor === undefined || item.cursor === cursor) item.read = true;
+    saveFeed();
+  }
+  async function askAssistant(message: string) {
+    const space = spaceId.value;
+    assistantOpen.value = true;
+    const result = await api<V.AssistantReply>(base.value + "/assistant", "POST", { message, ...(runId.value ? { runId: runId.value } : {}) });
+    if (space === spaceId.value) replies.value = [...replies.value.slice(-19), result];
+  }
+  async function assistantAction(reply: V.AssistantReply, approve: boolean | Record<string, string>) {
+    const space = spaceId.value;
+    const confirming = typeof approve === "boolean";
+    const result = await api<V.AssistantReply>(base.value + (confirming ? "/assistant/confirm" : "/assistant/settings"), "POST",
+      confirming ? { pendingId: reply.pendingAction!.pendingId, approve } : { form: reply.form, fields: approve });
+    if (space === spaceId.value) replies.value = replies.value.map(r => r === reply ? result : r);
+  }
   const feishuConnected = ref<{ spaceId: string; sessionId: string }>();
   const inbox = ref<InboxItem[]>([]),
     onlineIds = ref<string[]>([]);
@@ -97,6 +124,8 @@ export const useVNext = defineStore("v30", () => {
   function stop() {
     ++seq;
     clearTimeout(timer);
+    clearTimeout(toastTimer);
+    toast.value = undefined;
     if (socket) {
       socket.onclose = null;
       socket.onmessage = socket.onopen = null;
@@ -130,6 +159,14 @@ export const useVNext = defineStore("v30", () => {
       }
       if (event.cursor <= position) return;
       position = event.cursor;
+      if (event.notice && event.notice.actorId !== data.value?.member.id) {
+        const item = { cursor: position, runId: event.runId, text: event.notice.text, read: false };
+        notices.value = [item, ...notices.value].slice(0, 60);
+        toast.value = item;
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => { toast.value = undefined; }, 5000);
+        saveFeed();
+      }
       if (event.kind === "feishu.connected") feishuConnected.value = { spaceId: id, sessionId: event.entityId };
       if (!timer)
         timer = setTimeout(() => {
@@ -137,9 +174,16 @@ export const useVNext = defineStore("v30", () => {
           void refresh().catch(fail);
         }, 50);
     };
-    ws.onclose = () => {
+    ws.onclose = (event) => {
       onlineIds.value = [];
       live.value = false;
+      if (event.code === 1008) {
+        stop();
+        data.value = detail.value = undefined;
+        replies.value = []; notices.value = []; assistantOpen.value = false;
+        error.value = "此空间的登录已失效，请重新加入。";
+        return;
+      }
       if (spaceId.value === id) {
         clearTimeout(timer);
         timer = setTimeout(() => {
@@ -154,6 +198,7 @@ export const useVNext = defineStore("v30", () => {
     stop();
     timer = undefined;
     position = 0;
+    assistantOpen.value = false; replies.value = []; notices.value = [];
     inbox.value = [];
     spaceId.value = id;
     runId.value = "";
@@ -162,10 +207,20 @@ export const useVNext = defineStore("v30", () => {
     data.value = undefined;
     if (id) {
       await refresh();
+      if (spaceId.value !== id || !data.value) return;
+      const snapshot = data.value as SpaceData;
+      position = snapshot.eventCursor;
+      try {
+        const saved = JSON.parse(sessionStorage.getItem(feedKey()) ?? "null");
+        if (saved && Array.isArray(saved.items) && Number.isSafeInteger(saved.position) && saved.position <= position) {
+          notices.value = saved.items; position = saved.position;
+        }
+      } catch { /* Start at the current snapshot if the tab's feed was cleared. */ }
       connect();
     }
   }
   async function selectRun(id: string) {
+    assistantOpen.value = false;
     runId.value = id;
     detail.value = undefined;
     await refresh();
@@ -269,8 +324,9 @@ export const useVNext = defineStore("v30", () => {
     spaces.value = await api<V.Space[]>("/spaces");
     if (spaces.value.length) await enter(preferredSpaceId ?? spaces.value[0]!.id);
   }
-  const name = (id: string) => data.value?.members.find((m) => m.id === id)?.displayName ?? id;
+  const name = (id: string) => data.value?.members.find((m) => m.id === id)?.displayName ?? data.value?.formerMemberNames?.[id] ?? id;
   return {
+    notices, unread, toast, markRead, assistantOpen, replies, askAssistant, assistantAction,
     feishuConnected,
     grilling,
     grill,

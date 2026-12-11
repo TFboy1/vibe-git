@@ -1,4 +1,4 @@
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { AESCipher, EventDispatcher, LoggerLevel, WSClient } from "@larksuiteoapi/node-sdk";
 import type { IncomingHttpHeaders } from "node:http";
 import { v30 as V } from "@vibe-git/protocol";
@@ -208,6 +208,30 @@ export class FeishuApi {
       seen.add(next);
     } while (next);
     return { botOpenId: String(bot.open_id), botName: String(bot.app_name || bot.name || "协作机器人"), chats };
+  }
+  async createGroup(name: string, memberOpenIds: string[], uuid: string = randomUUID()) {
+    const { data } = await this.call("im/v1/chats?user_id_type=open_id&set_bot_manager=true&uuid=" + encodeURIComponent(uuid), "POST", {
+      name, chat_mode: "group", chat_type: "private", external: false, ...(memberOpenIds.length ? { user_id_list: memberOpenIds } : {})
+    });
+    if (!data?.chat_id) throw unavailable("飞书未返回新群 ID");
+    return String(data.chat_id);
+  }
+  addBotToGroup(chatId: string, botAppId: string) {
+    return this.addGroupMembers(chatId, "app_id", [botAppId]);
+  }
+  async addGroupMembers(chatId: string, idType: "app_id" | "open_id", ids: string[]) {
+    const { data } = await this.call("im/v1/chats/" + encodeURIComponent(chatId) + "/members?member_id_type=" + idType, "POST", { id_list: ids });
+    if (data?.invalid_id_list?.length || data?.not_existed_id_list?.length)
+      throw badRequest("部分成员或机器人未加入，请检查 ID、租户和可用范围");
+    if (data?.pending_approval_id_list?.length) throw unavailable("入群申请待审批，请在批准后重试");
+  }
+  async botOpenId(chatId: string, appId: string): Promise<string | undefined> {
+    // Feishu uses app_id for invitations and open_bot_id for text mentions.
+    const query = new URLSearchParams({ container_id_type: "chat", container_id: chatId, sort_type: "ByCreateTimeDesc", page_size: "50" });
+    const { data } = await this.call("im/v1/messages?" + query);
+    const sender = data?.items?.map((m: EventBody) => m.sender)
+      .find((s: EventBody | undefined) => s?.sender_type === "app" && s.id === appId && /^ou_[\w]+$/.test(s.open_bot_id));
+    return sender?.open_bot_id;
   }
   async send(
     id: string,

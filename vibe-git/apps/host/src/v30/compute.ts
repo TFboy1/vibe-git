@@ -1,5 +1,5 @@
 import { v30 as V } from "@vibe-git/protocol";
-import { Type as T } from "@sinclair/typebox";
+import { Type as T, type Static } from "@sinclair/typebox";
 import { CentralIndex, semanticQuery, textQuery, treeQuery } from "./index-engine.js";
 import { badRequest, DomainError, forbidden, unavailable } from "../domain/errors.js";
 import { check, now, type Repository } from "./repository.js";
@@ -45,6 +45,22 @@ export function endpoint(spec: V.ComputeBackendSpec) {
     throw badRequest("API 基址需要 HTTPS 或本机 HTTP 地址");
   return url.href.replace(/\/$/, "");
 }
+export const credentialInput = V.object({ provider: V.Provider, model: V.str, baseUrl: T.Optional(V.str), apiKey: V.str, makePrimary: T.Optional(T.Boolean()) });
+export const backendInput = V.object({ kind: V.ComputeBackendSpec.properties.kind,
+  orcaAgentId: T.Optional(V.str), orcaEnvironment: T.Optional(V.str), fallback: T.Boolean() });
+export function selectBackend(repo: Repository, m: V.Member, b: Static<typeof backendInput>) {
+  const byok = repo.find("byok_configs", m.spaceId, m.id) ?? (m.computeBackend.primary.kind === "api_key" ? m.computeBackend.primary : undefined);
+  if ((b.fallback || b.kind === "api_key") && !byok?.credentialVaultRef) throw badRequest("请先绑定本人 BYOK");
+  const { fallback, ...local } = b;
+  if (local.kind === "orca_orchestration" && !local.orcaAgentId) throw badRequest("缺少 Orca agent ID");
+  return repo.atomic(() => {
+    if (byok?.credentialVaultRef) repo.put("byok_configs", m.spaceId, m.id, byok);
+    m.computeBackend = { primary: b.kind === "api_key" ? byok! : local, ...(fallback && b.kind !== "api_key" ? { fallback: byok! } : {}) };
+    repo.put("members", m.spaceId, m.id, m);
+    repo.event(m.spaceId, null, "member.updated", m.id);
+    return m;
+  });
+}
 export class HostCompute {
   private readonly pending = new Map<string, AbortController>();
   constructor(
@@ -54,6 +70,21 @@ export class HostCompute {
     readonly index = new CentralIndex(repo),
     readonly codex = new LocalCodex()
   ) {}
+  bindCredential(actor: V.Member, b: Static<typeof credentialInput>) {
+    const m = this.repo.activeMember(actor.spaceId, actor.id);
+    const spec: V.ComputeBackendSpec = { kind: "api_key", provider: b.provider, model: b.model,
+      credentialVaultRef: m.id, ...(b.baseUrl ? { baseUrl: b.baseUrl } : {}) };
+    endpoint(spec);
+    return this.repo.atomic(() => {
+      this.vault.bind(m.id, b.apiKey);
+      this.repo.put("byok_configs", m.spaceId, m.id, spec);
+      if (b.makePrimary || m.computeBackend.primary.kind === "api_key") m.computeBackend = { primary: spec };
+      else if (m.computeBackend.fallback) m.computeBackend.fallback = spec;
+      this.repo.put("members", m.spaceId, m.id, m);
+      this.repo.event(m.spaceId, null, "credential.bound", m.id);
+      return { masked: "••••••••", member: m };
+    });
+  }
   async checkAvailability(memberId: string) {
     const row = this.repo.db.prepare("SELECT data FROM v30_members WHERE id=?").get(memberId);
     if (row && V.isHostCodex((JSON.parse(String(row.data)) as V.Member).computeBackend.primary)) {
@@ -81,19 +112,22 @@ export class HostCompute {
     override?: V.ComputeBackendSpec
   ): Promise<V.ComputeTurnResult> {
     check(V.ComputeTurnRequest, req);
-    const row = this.repo.db.prepare("SELECT data FROM v30_runs WHERE id=?").get(req.runId);
-    if (!row) throw forbidden("Run 不存在");
-    const run: V.Run = JSON.parse(String(row.data));
+    const spaceTurn = req.actorRole === "space_assistant" && req.runId.startsWith("space:");
+    const row = !spaceTurn && this.repo.db.prepare("SELECT data FROM v30_runs WHERE id=?").get(req.runId);
+    const run: V.Run | undefined = row ? JSON.parse(String(row.data)) : undefined;
+    if (!run && !spaceTurn) throw forbidden("Run 不存在");
     if (
       req.billingMemberId !== memberId ||
       req.targetActorMemberId !== memberId ||
-      !run.participantMemberIds.includes(memberId) ||
-      (req.actorRole === "coordinator" && run.sponsorMemberId !== memberId)
+      (run && !run.participantMemberIds.includes(memberId)) ||
+      (spaceTurn && req.readOnlyTools.length) ||
+      (req.actorRole === "coordinator" && run?.sponsorMemberId !== memberId)
     )
       throw forbidden("个人回合必须使用本人算力，主持回合必须使用发起人算力");
     const deadline = Date.now() + req.timeoutMs,
       maxSteps = req.maxToolSteps ?? 4;
-    const member = this.repo.get("members", run.spaceId, memberId);
+    const spaceId = run?.spaceId ?? req.runId.slice("space:".length);
+    const member = this.repo.activeMember(spaceId, memberId);
     let spec = override ?? member.computeBackend.primary;
     if (V.isHostCodex(spec)) {
       if (!V.isHostCodex(member.computeBackend.primary)) throw forbidden("成员未启用本机 Codex");
@@ -112,7 +146,7 @@ export class HostCompute {
       if (timeoutMs <= 0 || remaining <= 0) return { status: "timeout", error: "工具回合预算已用完" };
       const step = await this.complete(
         memberId,
-        run,
+        spaceId, run,
         {
           ...req,
           maxTokens: remaining,
@@ -136,7 +170,7 @@ export class HostCompute {
         return { ...step, tokenUsage: { ...usage, input: totalIn, output: totalOut } };
       }
       const call = step.structuredOutput;
-      if (!allow || !req.readOnlyTools.includes(call.tool)) throw forbidden("该回合未挂载此查询工具");
+      if (!run || !allow || !req.readOnlyTools.includes(call.tool)) throw forbidden("该回合未挂载此查询工具");
       let toolResult: unknown;
       try {
         toolResult = this.query(run, call);
@@ -195,13 +229,13 @@ export class HostCompute {
   }
   private async complete(
     memberId: string,
-    run: V.Run,
+    spaceId: string, run: V.Run | undefined,
     req: V.ComputeTurnRequest,
     rootId: string,
     spec: V.ComputeBackendSpec
   ): Promise<V.ComputeTurnResult> {
     const local = V.isHostCodex(spec);
-    if (local && !V.isHostCodex(this.repo.get("members", run.spaceId, memberId).computeBackend.primary))
+    if (local && !V.isHostCodex(this.repo.activeMember(spaceId, memberId).computeBackend.primary))
       throw forbidden("成员已切换本机算力");
     if (!local && (spec.kind !== "api_key" || spec.credentialVaultRef !== memberId)) throw unavailable("成员尚未绑定 BYOK");
     const provider = local ? "codex_local" : spec.provider!,
@@ -216,7 +250,7 @@ export class HostCompute {
     const estimate = Buffer.byteLength(system + user) + 128;
     let limit = req.maxTokens,
       timeout = req.timeoutMs;
-    if (budgeted) {
+    if (budgeted && run) {
       const deadline =
         Date.parse(run.budget.startedAt!) +
         run.negotiationConfig.timeBudgetMs +
@@ -229,7 +263,7 @@ export class HostCompute {
     // Reserve before yielding. Failed/abandoned calls retain their upper bound.
     this.repo.db
       .prepare("INSERT INTO v30_usage VALUES(?,?,?,?,?,?,?,?,?,?)")
-      .run(req.turnId, run.id, memberId, req.actorRole, provider, model, estimate, limit, "pending", now());
+      .run(req.turnId, req.runId, memberId, req.actorRole, provider, model, estimate, limit, "pending", now());
     const controller = new AbortController();
     this.pending.set(rootId, controller);
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(timeout)]);

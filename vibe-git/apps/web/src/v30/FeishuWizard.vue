@@ -21,6 +21,26 @@ const group = ref(""),
   error = ref(""),
   feedback = ref(""),
   binding = ref("");
+const botApp = ref(""), botOpen = ref(""), botOwner = ref("");
+async function createGroup() {
+  config.value = await api<V.FeishuBridgeConfig>("relay-group", "POST", {});
+  group.value = config.value.agentRelayChatId ?? "";
+  if (group.value && !groups.value.some(g => g.chatId === group.value)) groups.value.push({ chatId: group.value, name: "团队 Agent 协商群" });
+}
+async function inviteBot() {
+  await api("external-bots", "POST", { memberId: botOwner.value, appId: botApp.value, ...(botOpen.value ? { openId: botOpen.value } : {}) });
+  botApp.value = botOpen.value = "";
+  external.value = true;
+  await refresh();
+}
+async function releaseBot() {
+  if (!window.confirm("释放当前机器人并清除本空间的飞书凭据、成员绑定和协商群设置？")) return;
+  config.value = await api("unbind", "POST");
+  session.value = undefined; groups.value = [];
+  group.value = appId.value = binding.value = feedback.value = botApp.value = botOpen.value = "";
+  external.value = false;
+  await s.refresh();
+}
 const canManage = computed(() => !s.data || s.data.canManageFeishu);
 const session = ref<V.FeishuRegisterSession>();
 const domain = ref<V.FeishuRegisterSession["domain"]>("feishu");
@@ -189,6 +209,15 @@ async function saveGroup() {
         <label class="vn-check"><input type="checkbox" v-model="external" :disabled="busy || !group" aria-describedby="relay-hint"
           @change="action(saveGroup)" />允许群里其他外部 AI 机器人直接回复参与协商</label>
         <p><small id="relay-hint">仅在团队成员有自己独立部署的飞书机器人时才需要勾选</small></p>
+        <button :disabled="busy || !!group" @click="action(createGroup)">自动建协商群</button>
+        <form v-if="group" class="vn-setting-form" @submit.prevent="action(inviteBot)">
+          <h3>邀请同租户机器人</h3><label>所属队友<select required v-model="botOwner"><option value="">选择成员</option>
+            <option v-for="m in s.data?.members" :value="m.id">{{ m.displayName }}</option></select></label>
+          <label>外部机器人 App ID<input required v-model.trim="botApp" placeholder="cli_xxx" /></label>
+          <label>机器人 Open ID（选填，用于 @）<input v-model.trim="botOpen" placeholder="ou_xxx" /></label>
+          <button :disabled="busy">邀请机器人入群</button>
+          <small v-for="bot in config.externalBots" :key="bot.appId">{{ s.name(bot.memberId) }} · {{ bot.appId }} · {{ bot.openId ? '提问时自动 @' : '待识别，请让机器人在群里发言，或补充 Open ID' }}</small>
+        </form>
       </details>
     </template>
     <template v-else-if="canManage">
@@ -349,6 +378,7 @@ async function saveGroup() {
     </details>
     <p v-if="feedback" role="status">{{ feedback }}</p>
     <p v-if="error" class="vn-error" role="alert">{{ error }}</p>
+    <button v-if="canManage && config?.appId" :disabled="busy" @click="action(releaseBot)">解绑并释放机器人</button>
   </section>
 </template>
 <style scoped>

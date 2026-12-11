@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { v30 as V } from "@vibe-git/protocol";
 import { once } from "node:events";
 import { access, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -8,6 +10,7 @@ import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { gunzipSync } from "node:zlib";
 import { chromium } from "playwright-core";
 import jsQR from "jsqr";
 import { PNG } from "pngjs";
@@ -291,6 +294,17 @@ async function walkthrough() {
   await visible(p.locator(".vn-member").filter({hasText:be.name}));
   await visible(p.locator(".vn-members").getByText("4 人在线"));
   out("四个独立 Chrome 上下文入组，个人 BYOK 掩码及响应脱敏");
+  async function chat(page, message) {
+    await label(page, "对话消息").fill(message);
+    return mutate(page, btn(page, "发送"), "/assistant");
+  }
+  assert.equal((await chat(p, "有哪些设置")).sections.length, 6);
+  await visible(p.getByRole("heading",{name:"空间设置指南"}));
+  const inviteReply = await chat(p, "/invite");
+  await btn(p, "复制邀请链接").click();
+  assert.equal(await p.evaluate(()=>navigator.clipboard.readText()), inviteReply.inviteUrl);
+  await btn(p,"返回议题").click();
+  assert.equal((await get()).runs.length, 0);
   await settings(p,"代码仓与文档");
   for (const [id, dir] of [["demo-fe", repos.fe], ["demo-be", repos.be]]) {
     await expand(p,"添加代码仓库");
@@ -320,6 +334,21 @@ async function walkthrough() {
   await mutate(p, btn(p, "保存配置"), "/git-export", "PUT");
   await shot(p, "02-knowledge-mirrors", p.locator("#vn-settings-title"));
   out("双仓 Git SHA、PRD 章节、目录/精确/语义检索及自动导出配置");
+  await closeSettings(p);
+  assert.match((await chat(p,"同步仓库 demo-fe")).text, /已同步 demo-fe/);
+  assert.match((await chat(p,"添加仓库 "+repos.fe)).text, /chat-demo/);
+  const removal = async () => {
+    const result = await chat(p,"删除镜像 chat-demo");
+    assert.ok(result.pendingAction.pendingId);
+    assert.ok((await get("/mirrors")).some(m => m.repoId === "chat-demo"));
+  };
+  await removal();
+  await mutate(p, btn(p.locator(".vn-assistant"),"取消"), "/assistant/confirm");
+  await removal();
+  await mutate(p, btn(p,"确认执行"), "/assistant/confirm");
+  assert.ok(!(await get("/mirrors")).some(m => m.repoId === "chat-demo"));
+  await btn(p,"返回议题").click();
+  out("无议题时可请求设置指南、复制邀请，在主聊天同步及添加镜像并取消或确认删除");
   await settings(p,"通知与团队治理");
   const imForm = p.locator("form").filter({ has: p.getByRole("heading", { name: "成员私聊设置" }) });
   for (const u of all) {
@@ -377,6 +406,31 @@ async function walkthrough() {
       const tree=await mutate(u.p,btn(u.p,"确认我的想法"),"/grill/freeze");
       assert.equal(tree.delegationMode,u.mode);
       assert.match(tree.sha256,/^[a-f0-9]{64}$/);
+      if (members.length === all.length) {
+        const n = members.indexOf(u)+1, bar = p.locator(".vn-progress");
+        await visible(bar.getByText("已提交 "+n+" / 4",{exact:true}));
+        assert.equal(await bar.locator(".vn-progress-people button").count(), n);
+        if (n === 2) {
+          await visible(p.locator(".vn-live-toast").getByText(/周宁 刚刚提交了想法.*陈默、李杉/));
+          await bar.getByRole("button",{name:/周宁/}).click();
+          await visible(bar.getByText("周宁的确认边界"));
+          await bar.getByRole("button",{name:/周宁/}).click();
+          assert.equal((await mutate(p,btn(p,"/help"),"/assistant")).sections.length, 6);
+          await visible(p.locator(".vn-help-grid").last());
+          assert.ok(Number(await p.locator(".vn-bell summary b").innerText()) > 0);
+          await shot(p,"12-assistant-help-progress");
+          await btn(p,"新议题").click();
+          await visible(p.getByRole("heading",{name:"想和团队对齐什么？"}));
+          await p.getByLabel("团队通知",{exact:true}).click();
+          const pop=p.locator(".vn-notice-pop");
+          await visible(pop.getByText(/周宁 刚刚提交了想法/));
+          await btn(pop,"全部已读").click();
+          assert.equal(await p.locator(".vn-bell summary b").count(),0);
+          await pop.getByRole("button",{name:/周宁 刚刚提交了想法/}).click();
+          await visible(p.locator(".vn-run h2").getByText(run.title,{exact:true}));
+          assert.equal(await p.locator(".vn-bell").evaluate(el=>el.open),false);
+        }
+      }
     }
     return run;
   }
@@ -498,7 +552,10 @@ async function walkthrough() {
   }
   await shot(fe.p, "05-zero-translation-spec", spec(fe));
   const sign = u => mutate(u.p, btn(spec(u), "我已确认，签收"), "/signoff");
-  for (const u of all) await sign(u);
+  for (const [i,u] of all.entries()) {
+    await sign(u);
+    await visible(p.getByLabel("团队签收进度",{exact:true}).getByText("已签收 "+(i+1)+" / 4",{exact:true}));
+  }
   const frozen = await mutate(p, btn(spec(pm), "冻结并开始执行"), "/freeze");
   assert.ok(frozen.gitExport?.changed, frozen.gitExportError);
   const ref = "docs/vibe-git-spec", firstCommit = git(repos.bare, "rev-parse", ref);
@@ -649,7 +706,22 @@ async function walkthrough() {
   const ask = answered.messages.find(m => m.kind === "ASK_HUMAN");
   assert.ok(answered.messages.some(m => m.inReplyToId === ask.id && m.kind === "HUMAN_REPLY" && m.body === "发布窗口定在周五下午。"));
   out("个人待办在未打开议题时仍可一键定位，聊天答复关联原始追问");
-  assert.deepEqual([...new Set(fx.turns.map(t => t.role))].sort(), ["ambiguity_checker", "coordinator", "local_grill", "member_proxy"]);
+  const ledgerBefore = (await get()).ledger;
+  assert.ok(ledgerBefore.some(entry => entry.decidedByMemberIds.includes(design.id)));
+  await chat(p,"把周宁移出空间");
+  assert.ok((await get()).members.some(m=>m.id===design.id));
+  const beforeRemoval=frames.length;
+  await mutate(p,btn(p,"确认执行"),"/assistant/confirm");
+  const remaining=await get();
+  assert.equal(remaining.formerMemberNames[design.id],"周宁");
+  assert.ok(!remaining.members.some(m=>m.id===design.id));
+  assert.deepEqual(remaining.ledger,ledgerBefore);
+  assert.equal((await design.p.request.get(base)).status(),403);
+  assert.equal((await fetch(base,{headers:{authorization:"Bearer "+design.token}})).status,403);
+  await until(() => frames.slice(beforeRemoval).some(e => e.page === p && e.kind === "presence" && !e.memberIds.includes(design.id)
+    && e.memberIds.includes(pm.id)), "removed member session");
+  out("移出成员经聊天确认，原 cookie 与 CLI 凭证失效，历史 ADR 逐条一致并保留署名");
+  assert.deepEqual([...new Set(fx.turns.map(t => t.role))].sort(), ["ambiguity_checker", "coordinator", "local_grill", "member_proxy", "space_assistant"]);
   assert.ok(fx.turns.some(t => t.path === "/v1/responses" && t.bill === "backend"));
   assert.deepEqual(fx.errors, []);
   console.log("  Fake LLM HTTP " + fx.turns.filter(t => t.path === "/v1/chat/completions").length +
@@ -667,6 +739,16 @@ async function walkthrough() {
   assert.equal(await manual.evaluate(el => el.open), false);
   const started = await mutate(p, btn(p,"生成飞书扫码授权"), "/register/start");
   const getFS=async(path)=>(await p.request.get(origin+"/api/v30/spaces/"+started.spaceId+path)).json();
+  const fastTimes=[];
+  for (const message of ["/help","/status","有哪些设置","/进度","你能帮我做什么"]) {
+    const t=performance.now();
+    const reply=await p.request.post(origin+"/api/v30/spaces/"+started.spaceId+"/assistant",{data:{message}});
+    assert.equal(reply.status(),200); await reply.json();
+    fastTimes.push(performance.now()-t);
+  }
+  const median=fastTimes.sort((a,b)=>a-b)[2];
+  assert.ok(median<50,"本机零密钥快路径中位耗时 "+median);
+  out("Chrome 请求无 AI 密钥的帮助与进度，中位往返 "+median.toFixed(1)+" 毫秒");
   const qr = p.getByRole("img", {name:"飞书扫码授权二维码"}).locator("svg");
   await visible(qr);
   assert.equal(await qr.getAttribute("shape-rendering"), "crispEdges");
@@ -676,7 +758,8 @@ async function walkthrough() {
   assert.equal(await p.getByRole("link", {name:"在浏览器中打开确认页"}).getAttribute("href"), decoded.data);
   assert.equal(new URL(decoded.data).searchParams.get("name"), "Vibe-Git 协作助手");
   assert.equal(new URL(decoded.data).searchParams.get("createOnly"), "true");
-  assert.ok(new URL(decoded.data).searchParams.get("addons"));
+  const addons=JSON.parse(gunzipSync(Buffer.from(new URL(decoded.data).searchParams.get("addons"),"base64url")).toString("utf8"));
+  assert.ok(addons.scopes.tenant.includes("im:chat"));
   assert.deepEqual(externalRequests, []);
   await shot(p,"10-feishu-qr-scan");
   fsBot.confirmScan(decoded.data);
@@ -707,7 +790,13 @@ async function walkthrough() {
   await expand(p,"把 AI 内部协商过程直播到飞书群");
   await label(p,"选择直播群").locator("option[value=oc_project]").waitFor({state:"attached"});
   assert.equal(await label(p,"选择直播群").locator("option").count(), 3);
-  await label(p,"选择直播群").selectOption("oc_relay");
+  const group = await mutate(p, btn(p,"自动建协商群"), "/relay-group");
+  assert.ok(fsBot.groups.some(g => g.chat_id === group.agentRelayChatId && g.user_id_list.includes("ou_pm")));
+  const holder = (await getFS("")).member, fsBase=origin+"/api/v30/spaces/"+started.spaceId;
+  fsBot.historyMessages.push({sender:{sender_type:"app",id:"cli_external",open_bot_id:"ou_agent"}});
+  const botRequest=await p.request.post(fsBase+"/feishu/external-bots",{data:{memberId:holder.id,appId:"cli_external"}});
+  assert.equal((await botRequest.json()).openId,"ou_agent");
+  fsBot.historyMessages.length=0;
   await label(p,"允许群里其他外部 AI 机器人直接回复参与协商").check();
   await until(async()=>(await getFS("/feishu/config")).allowExternalAgentReplies,"relay enabled");
   function dm(text){ fsBot.send("im.message.receive_v1",{sender:{sender_type:"user",sender_id:{open_id:"ou_pm"}},
@@ -736,6 +825,9 @@ async function walkthrough() {
   const transitions = () => card.updates.map(u => [u.method, u.content.header.title.content]);
   assert.deepEqual(transitions(), [["POST","正在思考 · 飞书话题测试"], ["PATCH","整理我的想法 · 飞书话题测试"]]);
   assert.equal(fsBot.messages.filter(m => m.recipient === "ou_pm").length, 2);
+  dm("/help");
+  const help = await until(()=>fsBot.messages.find(m => m.content.header?.title.content.includes("/help")), "Feishu help");
+  assert.ok(JSON.stringify(help.content).includes("代码仓与 PRD"));
   assert.equal((await getFS("")).runs.length, 1);
   const confirm=feishuButtons(card).find(b=>b.value.action==="grill_freeze");
   const bind=card.content.elements.flatMap(e=>e.elements??[]).find(b=>b.value?.action==="bind_ai").value;
@@ -752,9 +844,10 @@ async function walkthrough() {
     " ms，后续私聊 " + Math.round(card.updates[beforeGrill].at - dmAt) + " ms");
   fsBot.send("card.action.trigger",{operator:{open_id:"ou_pm"},action:{value}});
   const query=await until(()=>fsBot.messages.find(m=>m.root && m.content.text.includes('"kind":"CLARIFY_QUERY"')),"Feishu thread query");
+  assert.match(query.content.text, /<at user_id="ou_agent">/);
   const envelope=JSON.parse(query.content.text.match(/\[VG-AGENT (.*)\]$/s)[1]);
   fsBot.send("im.message.receive_v1",{sender:{sender_type:"app",sender_id:{open_id:"ou_agent"}},message:{
-    chat_type:"group",chat_id:"oc_relay",root_id:query.root,message_type:"text",message_id:"om_external",
+    chat_type:"group",chat_id:group.agentRelayChatId,root_id:query.root,message_type:"text",message_id:"om_external",
     content:JSON.stringify({text:"[VG-AGENT "+JSON.stringify({...envelope,kind:"QUERY_RESPONSE",inReplyToId:envelope.messageId,body:"已有用户保持登录"})+"]"})}});
   await until(async()=>(await getFS("/runs/"+value.runId)).messages.some(m=>m.kind==="QUERY_RESPONSE" && m.body==="已有用户保持登录"),"external Feishu agent result");
   assert.ok(fsBot.messages.every(m=>!m.recipient?.startsWith("ou_") || !JSON.stringify(m.content).includes("[VG-AGENT ")));
@@ -797,6 +890,43 @@ async function walkthrough() {
   assert.ok(!command.log().includes(fsBot.secret));
   await btn(p,"进入工作区 →").click();
   await visible(p.locator(".vn-chat"));
+  const teammate = await newPage(), peerProfile={displayName:"飞书队友",kind:"stakeholder",roles:["pm"],ownedModuleIds:[],defaultDelegationMode:"tiered"};
+  const invite=await (await p.request.post(fsBase+"/invites")).json();
+  const peer=await (await teammate.request.post(fsBase+"/join",{data:{invite:invite.invite,profile:peerProfile}})).json();
+  const linkPeer=await (await teammate.request.post(fsBase+"/feishu/link")).json();
+  fsBot.send("im.message.receive_v1",{sender:{sender_type:"user",sender_id:{open_id:"ou_peer"}},message:{message_id:crypto.randomUUID(),message_type:"text",chat_type:"p2p",content:JSON.stringify({text:linkPeer.command})}});
+  await until(async()=>(await getFS("")).members.some(m=>m.id===peer.member.id && m.imHandles?.feishu==="ou_peer"),"linked Feishu teammate");
+  const progressRun=await (await p.request.post(fsBase+"/runs",{data:{title:"双端提交进度",objective:"飞书话题测试",participantMemberIds:[peer.member.id],negotiationConfig:{tokenBudget:1}}})).json();
+  const preview={nodes:[{id:"node",domain:"pm",parentId:null,tier:"HARD",statement:"保留旧版",moduleId:"session",clauseId:"keep-old",supportingAnchors:[]}],delegationMode:"tiered",attachedDocIds:[]};
+  const cards=()=>fsBot.messages.filter(m=>m.content.header?.title.content==="团队进度 · 双端提交进度");
+  let progressIds;
+  for (const [page, member, count] of [[teammate,peer.member,1],[p,holder,2]]) {
+    const sha256=createHash("sha256").update(V.grillSubmissionBytes(progressRun.id,member.id,preview)).digest("hex");
+    const result=await page.request.post(fsBase+"/runs/"+progressRun.id+"/grill/submit",{data:{submissionId:"grill-"+sha256,sha256,preview,confirmed:true}});
+    assert.equal(result.status(),200,await result.text());
+    await until(()=>cards().length===2 && cards().every(m=>JSON.stringify(m.content).includes("已提交 "+count+" / 2")),"Feishu progress "+count);
+    if(count===1) progressIds=cards().map(m=>m.id);
+    else {
+      assert.deepEqual(cards().map(m=>m.id), progressIds);
+      assert.ok(cards().every(m=>m.updates.map(u=>u.method).join(",")==="POST,PATCH"));
+    }
+  }
+  dm("/config 解绑飞书机器人");
+  const confirmCard=await until(()=>fsBot.messages.find(m=>m.content.header?.title.content==="请确认空间操作"),"Feishu destructive confirmation");
+  assert.equal(confirmCard.updates[0].content.header.title.content,"正在思考…");
+  clickCard(feishuButtons(confirmCard).find(b=>b.value.action==="assistant_cancel").value);
+  await until(()=>JSON.stringify(confirmCard.content).includes("已取消操作"),"Feishu cancel");
+  const release=await p.request.post(fsBase+"/feishu/unbind");
+  assert.equal(release.status(),200);
+  assert.equal((await release.json()).hasAppSecret,false);
+  const switched=await (await p.request.post(origin+"/api/v30/spaces",{data:{name:"切换后的团队",profile:peerProfile}})).json();
+  const nextBase=origin+"/api/v30/spaces/"+switched.space.id;
+  const rebound=await p.request.put(nextBase+"/feishu/config",{data:{appId:"cli_fe15800000000001",appSecret:fsBot.secret}});
+  assert.equal(rebound.status(),200,await rebound.text());
+  const connected=await p.request.post(nextBase+"/feishu/connect");
+  assert.equal((await connected.json()).status,"connected");
+  assert.equal((await getFS("/feishu/config")).appId,"");
+  out("两端帮助、固定 1/4 到 4/4 进度、实时通知跳转；双人飞书单卡 PATCH、自动建群和定向 @、释放后跨空间重绑");
   out("真实 SDK registerApp、浏览器 SVG 独立解码、零外部请求、扫码自动绑定、WebSocket 通知、长连接与两个分页群");
   out("构建版 vibe-git feishu setup --no-open 复用 Host，以当前管理员身份扫码完成并正常退出");
   out("折叠手动三步接入、HTTP 回调复制、凭证复用、私聊两轮访谈、冻结与外部 Agent 话题回帖");
@@ -805,7 +935,7 @@ async function walkthrough() {
   assert.deepEqual(problems, []);
   assert.equal(await mcp.stop(), 0);
   await cp(shots, resolve(project, "../evidence/v30-e2e-screenshots"), { recursive: true });
-  out("Chrome " + browser.version() + "：11 张 1440×900 截图，console.error / pageerror / HTTP 5xx 均为 0");
+  out("Chrome " + browser.version() + "：12 张 1440×900 截图，console.error / pageerror / HTTP 5xx 均为 0");
 }
 
 try {

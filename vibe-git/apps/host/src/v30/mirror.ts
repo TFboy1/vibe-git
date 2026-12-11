@@ -107,6 +107,7 @@ export class Mirrors {
     rmSync(mirrorPath(this.repo.dataDir, space, id), { recursive: true, force: true });
     this.repo.atomic(() => {
       this.repo.db.prepare("DELETE FROM v30_repo_mirrors WHERE scope=? AND id=?").run(space, id);
+      this.repo.db.prepare("DELETE FROM v30_assistant_pending WHERE spaceId=? AND json_extract(action,'$.action.tool')='delete_repo_mirror' AND json_extract(action,'$.action.repoId')=?").run(space, id);
       this.repo.db.prepare("DELETE FROM v30_index_files WHERE spaceId=? AND repoId=?").run(space, id);
       this.repo.db
         .prepare("DELETE FROM v30_index_chunks WHERE spaceId=? AND kind='code' AND sourceId=?")

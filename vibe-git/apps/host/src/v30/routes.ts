@@ -5,13 +5,15 @@ import type { RegisterApp } from "./feishu-register.js";
 import { feishuRoutes } from "./feishu-routes.js";
 import { governanceRoutes } from "./governance-routes.js";
 import { authorize, policy, updatePolicy } from "./rbac.js";
+import { changeMember, updateProfile } from "./members.js";
+import { assistantInput, confirmInput, settingInput } from "./assistant.js";
 import type { DatabaseSync } from "node:sqlite";
 import websocket from "@fastify/websocket";
 import { Type as T } from "@sinclair/typebox";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { v30 as V } from "@vibe-git/protocol";
 import { badRequest, forbidden, invalidState } from "../domain/errors.js";
-import { HostCompute, endpoint, type Transport } from "./compute.js";
+import { HostCompute, credentialInput, type Transport } from "./compute.js";
 import { LocalCodex, localHostAllowed, type CodexHooks } from "./codex-local.js";
 import { Vault } from "./vault.js";
 import { createMirror, updateMirror, Mirrors } from "./mirror.js";
@@ -24,8 +26,7 @@ import {
   type EmbeddingAdapter
 } from "./index-engine.js";
 import { sections, validateFactAnchor } from "./docs-index.js";
-import { validBranch, validRemote } from "./git.js";
-import { GitExporter } from "./git-export.js";
+import { GitExporter, exportInput } from "./git-export.js";
 import { decide, proposeD } from "./decisions.js";
 import { context, freezeTree, interview } from "./grill.js";
 import { humanReply, Negotiator } from "./negotiation.js";
@@ -72,7 +73,7 @@ export async function routes(
     codex = new LocalCodex(codexHooks),
     adapter = new HostCompute(repo, vault, transport, index, codex),
     engine = new Negotiator(repo, adapter);
-  const feishu = new FeishuBridge(repo, vault, engine, exporter, wsFactory);
+  const feishu = new FeishuBridge(repo, vault, engine, exporter, mirrors, gateway, wsFactory, registerApp);
   app.decorate("imGateway",gateway);
   app.addHook("onClose", async () => {
     await codex.close();
@@ -96,11 +97,24 @@ export async function routes(
       : (cookies(q)[sessionName(s)] ?? "");
   const me = (q: FastifyRequest<Path>) => {
     const s = q.params.spaceId;
-    const member = repo.get("members", s, repo.authenticate(s, token(q, s)));
+    const member = repo.activeMember(s, repo.authenticate(s, token(q, s)));
     authorize(repo, member, q.method, q.routeOptions.url ?? "", q.body);
     return member;
   };
-  await feishuRoutes(app, feishu, me, registerApp);
+  await feishuRoutes(app, feishu, me);
+  app.post<Path>(spacePath + "/assistant", async (q, reply) => {
+    reply.header("Cache-Control", "no-store");
+    return feishu.assistant.message(me(q), check(assistantInput, q.body), q.protocol + "://" + q.host);
+  });
+  app.post<Path>(spacePath + "/assistant/confirm", async (q, reply) => {
+    reply.header("Cache-Control", "no-store");
+    const b = check(confirmInput, q.body);
+    return feishu.assistant.confirm(me(q), b.pendingId, b.approve);
+  });
+  app.post<Path>(spacePath + "/assistant/settings", async (q, reply) => {
+    reply.header("Cache-Control", "no-store");
+    return feishu.assistant.saveForm(me(q), check(settingInput, q.body));
+  });
   governanceRoutes(app, repo, legacyDb, gateway, me, token);
   const mirrorPath = spacePath + "/mirrors/:repoId";
   app.get<Path>(spacePath + "/mirrors", async (q) => repo.list("repo_mirrors", me(q).spaceId));
@@ -152,13 +166,7 @@ export async function routes(
   app.get<Path>(spacePath + "/git-export", async (q) => ({ config: exporter.config(me(q).spaceId) ?? null }));
   app.put<Path>(spacePath + "/git-export", async (q) => {
     const space = me(q).spaceId;
-    const b = check(V.object({ remote: V.str, branch: T.Optional(V.str), autoExport: T.Boolean() }), q.body);
-    return repo.put("git_exports", space, space, {
-      spaceId: space,
-      remote: validRemote(b.remote, dir),
-      branch: validBranch(b.branch ?? "docs/vibe-git-spec"),
-      autoExport: b.autoExport
-    });
+    return exporter.configure(space, check(exportInput, q.body));
   });
   app.post<Path>(spacePath + "/git-export", async (q) => exporter.run(me(q).spaceId));
   const session = (q: FastifyRequest<Path>) => {
@@ -222,35 +230,15 @@ export async function routes(
     return repo.atomic(() => join(q, reply, repo.get("spaces", "", q.params.spaceId), b.profile));
   });
   app.post<Path>(spacePath + "/invites", async (q) => ({ invite: repo.issue(me(q).spaceId, null) }));
+  app.delete<Path>(spacePath + "/members/:memberId", async q => changeMember(repo, me(q), q.params.memberId, true));
+  app.delete<Path>(spacePath + "/members/:memberId/feishu", async q => changeMember(repo, me(q), q.params.memberId, false));
   app.patch<Path>(spacePath + "/me", async (q) => {
     const m = me(q),
       p = check(profile, q.body);
-    return repo.atomic(() => {
-      const result = repo.put("members", m.spaceId, m.id, { ...m, ...p });
-      repo.event(m.spaceId, null, "member.updated", m.id);
-      return result;
-    });
+    return updateProfile(repo, m, p);
   });
   app.put<Path>(spacePath + "/me/credential", async (q) => {
-    const m = me(q),
-      b = check(V.object({ provider: V.Provider, model: V.str, baseUrl: T.Optional(V.str), apiKey: V.str, makePrimary: T.Optional(T.Boolean()) }), q.body);
-    const spec: V.ComputeBackendSpec = {
-      kind: "api_key",
-      provider: b.provider,
-      model: b.model,
-      credentialVaultRef: m.id,
-      ...(b.baseUrl ? { baseUrl: b.baseUrl } : {})
-    };
-    endpoint(spec);
-    return repo.atomic(() => {
-      vault.bind(m.id, b.apiKey);
-      repo.put("byok_configs", m.spaceId, m.id, spec);
-      if (b.makePrimary || m.computeBackend.primary.kind === "api_key") m.computeBackend = { primary: spec };
-      else if (m.computeBackend.fallback) m.computeBackend.fallback = spec;
-      repo.put("members", m.spaceId, m.id, m);
-      repo.event(m.spaceId, null, "credential.bound", m.id);
-      return { masked: "••••••••", member: m };
-    });
+    return adapter.bindCredential(me(q), check(credentialInput, q.body));
   });
   const codexPath = spacePath + "/me/codex";
   const localMember = (q: FastifyRequest<Path>) => {
@@ -298,14 +286,16 @@ export async function routes(
       canEditRoles: !permissions.rbacEnabled || permissions.roles[m.id] === "space_admin",
       canManageFeishu: permissions.roles[m.id] === "space_admin",
       ownershipReviews: ownershipInbox(repo, m),
-      members: repo.list("members", s),
+      members: repo.activeMembers(s),
+      formerMemberNames: Object.fromEntries(repo.list("members", s).filter(m => m.removedAt).map(m => [m.id, m.displayName])),
+      eventCursor: Number(repo.db.prepare("SELECT MAX(cursor) AS n FROM v30_events WHERE spaceId=?").get(s)?.n ?? 0),
       runs: repo.list("runs", s),
       ledger: repo.list("ledger", s),
       clauses: repo.list("clauses", s)
     };
   });
   const presence = new Map<string, Map<import("ws").WebSocket, string>>();
-  app.get<Path>(spacePath + "/events", async (q) => repo.events(me(q).spaceId, cursor(q)));
+  app.get<Path>(spacePath + "/events", async q => repo.events(q.params.spaceId, cursor(q), me(q).id));
   app.get<Path>(
     spacePath + "/ws",
     {
@@ -318,13 +308,14 @@ export async function routes(
     (socket, q) => {
       let pos = cursor(q),
         sending = false;
-      const s = q.params.spaceId;
+      const s = q.params.spaceId, memberId = me(q).id;
       const pump = () => {
+        try { repo.authenticate(s, token(q, s)); } catch { socket.close(1008, "session revoked"); return; }
         if (sending || socket.readyState !== 1) return;
         sending = true;
         const sendBatch = () => {
           if (socket.readyState !== 1) return;
-          const batch = repo.events(s, pos);
+          const batch = repo.events(s, pos, memberId);
           if (!batch.length) {
             sending = false;
             return;

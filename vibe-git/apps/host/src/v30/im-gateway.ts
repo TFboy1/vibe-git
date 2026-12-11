@@ -20,7 +20,7 @@ const targetKinds = {
   SIGNOFF_READY: "signoff",
   LOCAL_RUNNER_OFFLINE: "runner"
 } as const;
-const endpoints = {
+export const imEndpoints = {
   feishu: "https://open.feishu.cn/open-apis/im/v1/messages",
   slack: "https://slack.com/api/chat.postMessage",
   wecom: "https://qyapi.weixin.qq.com/cgi-bin/message/send",
@@ -97,7 +97,7 @@ export class ImGateway {
   private readonly timer: NodeJS.Timeout;
   private inFlight: Promise<void> | undefined;
   private readonly clock: () => number;
-  private readonly origin: string;
+  readonly origin: string;
   constructor(
     private readonly repo: Repository,
     private readonly vault: Vault,
@@ -126,7 +126,7 @@ export class ImGateway {
     } catch {
       throw badRequest("私聊 API 地址无效");
     }
-    const official = new URL(endpoints[platform]);
+    const official = new URL(imEndpoints[platform]);
     const localRelay = url.origin === this.options.localRelayOrigin &&
       url.protocol === "http:" && ["127.0.0.1", "[::1]"].includes(url.hostname);
     if ((!localRelay && url.origin !== official.origin) || url.pathname !== official.pathname || url.username || url.password || url.hash)
@@ -145,7 +145,7 @@ export class ImGateway {
       throw badRequest("需要单个用户的私聊 ID");
     const config = this.repo.find("im_configs", space, member);
     const previous =
-      config?.platform === platform && (config.webhookUrl ?? endpoints[platform]) === url.origin + url.pathname
+      config?.platform === platform && (config.webhookUrl ?? imEndpoints[platform]) === url.origin + url.pathname
         ? (JSON.parse(this.vault.read(vaultId(space, member))) as { token?: string; signingSecret?: string })
         : undefined;
     const token =

@@ -6,12 +6,14 @@ import { freezeTree, history, interview, saveHistory } from "./grill.js";
 import { humanReply, type Negotiator } from "./negotiation.js";
 import { check, hash, now, Repository, uid } from "./repository.js";
 import { authorize, policy } from "./rbac.js";
+import { settingInput, type SpaceAssistant } from "./assistant.js";
+import { detachedKey } from "./members.js";
 import { freeze, sign, specView } from "./spec.js";
 import type { GitExporter } from "./git-export.js";
 import type { Vault } from "./vault.js";
 import {
   activeRunsCard, askCard, decisionCard, grillCard, inviteCard, notice, onboardCard, runStatus, signCards, startTopicCard,
-  thinkingCard, type FeishuOnboardState
+  assistantCard, progressCard, thinkingCard, type FeishuOnboardState
 } from "./feishu-cards.js";
 import { FeishuApi, type EventBody } from "./feishu-client.js";
 
@@ -34,7 +36,8 @@ export class FeishuWorkflow {
     private engine: Negotiator,
     private vault: Vault,
     private exporter: GitExporter,
-    private apiFor: (space: string) => FeishuApi
+    private apiFor: (space: string) => FeishuApi,
+    private assistant: SpaceAssistant
   ) {}
   private binding(c: V.FeishuBridgeConfig, open: string) {
     return this.repo.db
@@ -43,7 +46,7 @@ export class FeishuWorkflow {
   }
   private async enroll(c: V.FeishuBridgeConfig, open: string, name?: string) {
     const found = this.binding(c, open);
-    if (found) return this.repo.get("members", c.spaceId, String(found.memberId));
+    if (found) return this.repo.activeMember(c.spaceId, String(found.memberId));
     if (!name) {
       try {
         name = (
@@ -56,8 +59,11 @@ export class FeishuWorkflow {
       }
     }
     return this.repo.atomic(() => {
+      if (this.repo.find("feishu_configs", c.spaceId, c.spaceId)?.appId !== c.appId ||
+          this.repo.db.prepare("SELECT 1 FROM v30_feishu_events WHERE spaceId=? AND id=?").get(c.spaceId, detachedKey(c.appId, open)))
+        throw forbidden("飞书身份已解绑，请用有效空间身份重新绑定");
       const existing = this.binding(c, open);
-      if (existing) return this.repo.get("members", c.spaceId, String(existing.memberId));
+      if (existing) return this.repo.activeMember(c.spaceId, String(existing.memberId));
       const id = uid(),
         member = this.repo.put("members", c.spaceId, id, {
           id,
@@ -82,13 +88,14 @@ export class FeishuWorkflow {
   }
   // Both callers bind inside the transaction that consumes the authorization.
   bindMember(space: string, appId: string, memberId: string, open: string) {
-    const member = this.repo.get("members", space, memberId);
+    const member = this.repo.activeMember(space, memberId);
     const db = this.repo.db;
     const rows = db.prepare(
       "SELECT memberId,openId FROM v30_feishu_bindings WHERE spaceId=? AND appId=? AND (memberId=? OR openId=?)"
     ).all(space, appId, memberId, open);
     if (rows.some(row => row.memberId !== memberId || row.openId !== open)) throw invalidState("身份已有绑定");
     if (!rows.length) db.prepare("INSERT INTO v30_feishu_bindings VALUES(?,?,?,?)").run(space, appId, open, memberId);
+    db.prepare("DELETE FROM v30_feishu_events WHERE spaceId=? AND id=?").run(space, detachedKey(appId, open));
     return this.repo.put("members", space, memberId, { ...member, imHandles: { ...member.imHandles, feishu: open } });
   }
   private onboardState(c: V.FeishuBridgeConfig, member: V.Member): FeishuOnboardState {
@@ -161,6 +168,7 @@ export class FeishuWorkflow {
       const lane = c.spaceId + ":" + target;
       for (let active = this.sending.get(lane); active; active = this.sending.get(lane)) await active.catch(() => {});
     }
+    if (this.openId(c, id) !== open || this.repo.find("feishu_configs", c.spaceId, c.spaceId)?.appId !== c.appId) return;
     this.repo.db
       .prepare(
         "INSERT INTO v30_feishu_cards(spaceId,target,appId,recipient,pending) VALUES(?,?,?,?,?) ON CONFLICT(spaceId,target) DO UPDATE SET pending=excluded.pending"
@@ -205,8 +213,10 @@ export class FeishuWorkflow {
           run.negotiationConfig.maxRounds +
           " 轮。外部助手沿用提问中的 VG-AGENT 格式，将 messageId 复制到 inReplyToId，填写回复类型、正文与证据。"
       },
-      hash(run.id + ":root").slice(0, 40)
+      hash(run.id + ":" + c.agentRelayChatId + ":root").slice(0, 40)
     );
+    const current = this.repo.find("feishu_configs", c.spaceId, c.spaceId);
+    if (!current?.enabled || current.appId !== c.appId || current.agentRelayChatId !== c.agentRelayChatId) return;
     const thread = this.repo.put("feishu_threads", c.spaceId, run.id, {
       spaceId: c.spaceId,
       runId: run.id,
@@ -218,8 +228,12 @@ export class FeishuWorkflow {
     this.repo.event(c.spaceId, run.id, "feishu.thread", run.id);
     return thread;
   }
-  async workflow(c: V.FeishuBridgeConfig, runId: string, kind: string, id: string) {
+  async workflow(c: V.FeishuBridgeConfig, runId: string, kind: string, id: string, noticeData?: V.SpaceNotice) {
     const run = this.repo.get("runs", c.spaceId, runId);
+    if (run.participantMemberIds.length > 1 && noticeData && ["grill.frozen", "member.signed"].includes(kind)) {
+      const card = progressCard(run, noticeData.text);
+      await Promise.all(run.participantMemberIds.map(memberId => this.deliver(c, memberId, "progress:" + run.id, card)));
+    }
     if (kind === "grill.frozen") {
       if (run.status !== "GRILLING" || !run.participantMemberIds.every(id => this.repo.find("grills", run.id, id))) return;
       const bound = run.participantMemberIds.filter(id => this.openId(c, id));
@@ -244,7 +258,8 @@ export class FeishuWorkflow {
       const thread = await this.root(c, run);
       if (!thread) return;
       const m = this.repo.get("messages", run.id, id);
-      const actor = m.fromActor.memberId ?? m.toActors.find((a) => a.type === "member_agent")?.memberId;
+      const target = m.toActors.find(a => a.type === "member_agent")?.memberId;
+      const actor = kind === "CLARIFY_QUERY" ? target : m.fromActor.memberId ?? target;
       const envelope: V.FeishuRelayEnvelope = {
         version: 1,
         runId,
@@ -265,9 +280,21 @@ export class FeishuWorkflow {
               ?.nodes.find((n) => n.id === anchor.nodeId)
           : undefined;
       const context = boundary ? "\n冻结边界原文 · " + boundary.statement : "";
-      const response = await this.apiFor(c.spaceId).reply(
+      const bot = kind === "CLARIFY_QUERY" && c.externalBots?.find(b => b.memberId === target);
+      const api = this.apiFor(c.spaceId);
+      const openId = bot && (bot.openId ?? await api.botOpenId(thread.chatId, bot.appId).catch(() => undefined));
+      if (bot && !openId) {
+        if (run.status !== "NEGOTIATING" || this.repo.list("messages", run.id).some(reply => reply.inReplyToId === id)) return;
+        // Leave the outgoing event in the durable queue until Feishu supplies a usable mention identity.
+        throw invalidState("正在等待队友机器人的 Open ID");
+      }
+      if (bot && openId && !bot.openId) this.rememberBot(c, bot.appId, openId);
+      const mention = openId ? '<at user_id="' + openId + '">队友助手</at> ' : "";
+      const live = this.repo.find("feishu_configs", c.spaceId, c.spaceId);
+      if (!live?.enabled || live.appId !== c.appId || live.agentRelayChatId !== thread.chatId) return;
+      const response = await api.reply(
         thread.rootMessageId,
-        summaries[kind] +
+        mention + summaries[kind] +
           " · 第 " +
           m.round +
           " 轮\n" +
@@ -278,7 +305,7 @@ export class FeishuWorkflow {
           "]",
         hash(id).slice(0, 40)
       );
-      if (!thread.threadId && response.data?.thread_id)
+      if (!thread.threadId && response.data?.thread_id && this.repo.find("feishu_threads", c.spaceId, runId)?.rootMessageId === thread.rootMessageId)
         this.repo.put("feishu_threads", c.spaceId, runId, { ...thread, threadId: response.data.thread_id });
     } else if (kind === "ASK_HUMAN") {
       const msg = this.repo.get("messages", run.id, id);
@@ -312,6 +339,14 @@ export class FeishuWorkflow {
         );
     }
   }
+  private rememberBot(c: V.FeishuBridgeConfig, appId: string, openId: string) {
+    const current = this.repo.find("feishu_configs", c.spaceId, c.spaceId);
+    if (!current || current.appId !== c.appId || current.agentRelayChatId !== c.agentRelayChatId || !/^ou_[\w]+$/.test(openId)) return;
+    const entry = current.externalBots?.find(b => b.appId === appId);
+    if (!entry || entry.openId) return;
+    entry.openId = openId;
+    this.repo.put("feishu_configs", current.spaceId, current.spaceId, current);
+  }
   relay(c: V.FeishuBridgeConfig, event: EventBody) {
     const { sender, message: m } = event;
     if (
@@ -337,6 +372,12 @@ export class FeishuWorkflow {
     if (!block) return;
     const payload = check(V.FeishuRelayEnvelope, JSON.parse(block[1]!));
     if (payload.runId !== thread.runId) throw forbidden("话题与议题不匹配");
+    if (["app", "bot"].includes(sender.sender_type) && c.externalBots?.length) {
+      const bot = c.externalBots.find(b => b.memberId === payload.memberId);
+      const ids = Object.values(sender.sender_id ?? {});
+      if (!bot || !ids.some(id => id === bot.appId || (bot.openId && id === bot.openId)))
+        throw forbidden("该机器人未分派给此成员");
+    }
     if (
       !["app", "bot"].includes(sender.sender_type) &&
       this.binding(c, sender.sender_id?.open_id ?? "")?.memberId !== payload.memberId
@@ -359,6 +400,8 @@ export class FeishuWorkflow {
     if (type === "card.action.trigger") return this.action(c, event);
     const { message: m, sender } = event;
     if (!m || !sender || m.message_type !== "text") return;
+    if (c.agentRelayChatId && m.chat_id === c.agentRelayChatId && sender.sender_type === "app" && sender.sender_id?.app_id && sender.sender_id?.open_id)
+      this.rememberBot(c, sender.sender_id.app_id, sender.sender_id.open_id);
     if (c.agentRelayChatId && m.chat_id === c.agentRelayChatId && (m.root_id || m.thread_id || m.parent_id)) {
       this.relay(c, event);
       return;
@@ -377,10 +420,18 @@ export class FeishuWorkflow {
       return this.welcome(c, member);
     }
     const member = await this.enroll(c, open, sender.name);
+    if (dm && V.isSettingsMessage(text) && (!m.parent_id || text.startsWith("/") || V.assistantCommand(text) || !this.pendingAsks(member, this.activeRuns(member)).length)) {
+      const target = "assistant:" + (m.message_id || uid());
+      const work = async () => assistantCard(await this.assistant.message(member, { message: text }, undefined, () => {
+        if (this.binding(c, open)?.memberId !== member.id) throw forbidden("飞书身份已解绑");
+      }), member.id, target);
+      if (V.assistantCommand(text)) return this.deliver(c, member.id, target, await work());
+      return this.withFeedback(c, member, target, thinkingCard("正在思考…", "正在核对空间设置与操作权限。"), work,
+        message => notice("空间设置未完成", message));
+    }
     if (greeting.test(text)) return this.welcome(c, member, /^(新需求|重新开始)/.test(text));
-    const all = this.activeRuns(member);
+    const all = this.activeRuns(member), asks = dm ? this.pendingAsks(member, all) : [];
     const state = this.onboardState(c, member);
-    const asks = dm ? this.pendingAsks(member, all) : [];
     if (asks.length) {
       const focused = asks.filter(({ run }) => run.id === state.topicRunId);
       const selected =
@@ -612,6 +663,19 @@ export class FeishuWorkflow {
     if (!open || !textOf(v?.action)) throw badRequest("卡片操作缺少成员或操作类型");
     const member = await this.enroll(c, open, event.operator.name);
     if (v.memberId !== member.id) throw forbidden("这张卡片未分派给你");
+    if (["assistant_form", "assistant_confirm", "assistant_cancel"].includes(v.action)) {
+      const target = check(V.str, v.target);
+      const row = this.repo.db.prepare("SELECT messageId FROM v30_feishu_cards WHERE spaceId=? AND target=? AND recipient=?")
+        .get(c.spaceId, [c.appId, member.id, target].join(":"), open);
+      if (!target.startsWith("assistant:") || !row?.messageId) throw forbidden("助手卡片已失效");
+      // Keep this one response address: confirming release removes all of the bot's local delivery records.
+      const api = this.apiFor(c.spaceId);
+      const result = v.action === "assistant_form" ? await this.assistant.saveForm(member, check(settingInput, { form: v.form, fields }))
+        : this.assistant.confirm(member, check(V.str, v.pendingId), v.action === "assistant_confirm");
+      const card = assistantCard(result, member.id, target);
+      await api.patch(String(row.messageId), card).catch(() => {});
+      return { toast: { type: "success", content: result.text }, card: { type: "raw", data: card } };
+    }
     if (v.action.startsWith("onboard_")) return this.onboardAction(c, member, v, fields);
     const run = this.repo.get("runs", c.spaceId, check(V.str, v.runId));
     if (!run.participantMemberIds.includes(member.id)) throw forbidden("这张卡片未分派给你");

@@ -20,7 +20,7 @@ export function createRun(repo: Repository, member: V.Member, b: Static<typeof r
     b.negotiationConfig.hardOfflineTimeoutSec <= (b.negotiationConfig.softOfflineTimeoutSec ?? 900)
   )
     throw badRequest("硬超时必须晚于软超时");
-  for (const id of b.participantMemberIds) repo.get("members", s, id);
+  for (const id of [member.id, ...b.participantMemberIds]) repo.activeMember(s, id);
   for (const id of [...(b.dependsOnRunIds ?? []), ...(b.parentRunId ? [b.parentRunId] : [])])
     repo.get("runs", s, id);
   const run: V.Run = {

@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { StoreConnection } from "./storage-driver.js";
 import { storageSchema } from "./storage-schema.js";
+import { eventNotice } from "./progress.js";
 import { v30 as V } from "@vibe-git/protocol";
 import type { Static, TSchema } from "@sinclair/typebox";
 import { afterCommit, transaction } from "../db/database.js";
@@ -51,6 +52,7 @@ export interface SpaceEvent {
   kind: string;
   entityId: string;
   createdAt: string;
+  notice?: V.SpaceNotice;
 }
 
 export class Repository {
@@ -66,6 +68,14 @@ export class Repository {
   }
   atomic<T>(work: () => T) {
     return transaction(this.db, work);
+  }
+  activeMembers(space: string) {
+    return this.list("members", space).filter(m => !m.removedAt);
+  }
+  activeMember(space: string, id: string) {
+    const m = this.get("members", space, id);
+    if (m.removedAt) throw forbidden("成员已移出空间");
+    return m;
   }
   list<K extends Entity>(table: K, scope: string): Row<K>[] {
     return this.db
@@ -132,14 +142,19 @@ export class Repository {
     const row = this.db
       .prepare("INSERT INTO v30_events(spaceId,runId,kind,entityId,createdAt) VALUES(?,?,?,?,?) RETURNING cursor")
       .get(spaceId, runId, kind, entityId, now());
+    const notice = eventNotice(this, spaceId, runId, kind, entityId);
+    if (notice) this.db.prepare("INSERT INTO v30_event_notices VALUES(?,?)").run(row!.cursor!, JSON.stringify(notice));
     this.onWorkflowEvent?.(spaceId,runId,kind,entityId);
-    this.bus.emit("workflow", spaceId, runId, kind, entityId, row!.cursor);
+    this.bus.emit("workflow", spaceId, runId, kind, entityId, row!.cursor, notice);
     afterCommit(this.db, () => this.bus.emit(spaceId));
   }
-  events(spaceId: string, cursor: number): SpaceEvent[] {
+  events(spaceId: string, cursor: number, memberId?: string): SpaceEvent[] {
     return this.db
-      .prepare("SELECT * FROM v30_events WHERE spaceId=? AND cursor>? ORDER BY cursor LIMIT 128")
-      .all(spaceId, cursor) as unknown as SpaceEvent[];
+      .prepare("SELECT e.*, n.data FROM v30_events e LEFT JOIN v30_event_notices n ON e.cursor=n.cursor WHERE e.spaceId=? AND e.cursor>? ORDER BY e.cursor LIMIT 128")
+      .all(spaceId, cursor).map(({ data, ...event }) => {
+        const notice: V.SpaceNotice | undefined = data ? JSON.parse(String(data)) : undefined;
+        return { ...event, ...(notice && (!memberId || !notice.audience || notice.audience.includes(memberId)) ? { notice } : {}) };
+      }) as unknown as SpaceEvent[];
   }
   issue(space: string, member: string | null) {
     const token = secret();

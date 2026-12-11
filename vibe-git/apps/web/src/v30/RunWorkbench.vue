@@ -8,12 +8,18 @@ import ExecutionPanel from "./ExecutionPanel.vue";
 import SpecPanel from "./SpecPanel.vue";
 import EvidenceLink from "./EvidenceLink.vue";
 import ChatComposer from "./ChatComposer.vue";
+import AssistantPanel from "./AssistantPanel.vue";
 const s = useVNext(),
   d = computed(() => s.detail!),
   me = computed(() => s.data!.member),
   run = computed(() => d.value.run);
 const mine = computed(() => d.value.trees.find((t) => t.ownerMemberId === me.value.id));
 const allReady = computed(() => d.value.trees.length === run.value.participantMemberIds.length);
+const signing = computed(() => run.value.status === "AWAITING_SIGNOFF");
+const progress = computed(() => (signing.value ? d.value.spec?.requiredMemberIds ?? [] : run.value.participantMemberIds)
+  .map(id => ({ id, done: signing.value ? !!d.value.spec?.signoffs.some(x => x.memberId === id) : d.value.trees.some(t => t.ownerMemberId === id) })));
+const expandedMember = ref("");
+const expandedTree = computed(() => d.value.trees.find(t => t.ownerMemberId === expandedMember.value));
 const mode = ref<V.DelegationMode>(me.value.defaultDelegationMode),
   quick = ref<"fast" | "full">("fast");
 const nodes = ref<V.BoundaryNode[]>([]),
@@ -134,8 +140,21 @@ watch(
           >{{ title }}
         </li>
       </ol>
+      <section v-if="run.status === 'GRILLING' || signing" class="vn-progress" :aria-label="signing ? '团队签收进度' : '团队提交进度'">
+        <div class="vn-progress-label"><strong>{{ signing ? "团队签收进度" : "团队提交进度" }}</strong>
+          <span>{{ signing ? "已签收" : "已提交" }} {{ progress.filter(x => x.done).length }} / {{ progress.length }}</span></div>
+        <div class="vn-progress-people">
+          <template v-for="p in progress" :key="p.id">
+            <button v-if="p.done" :aria-expanded="expandedMember === p.id" @click="expandedMember = expandedMember === p.id ? '' : p.id">✓ {{ s.name(p.id) }}</button>
+            <span v-else>⏳ {{ s.name(p.id) }}（{{ signing ? "待签收" : "未提交" }}）</span>
+          </template>
+        </div>
+        <div v-if="expandedMember && expandedTree" class="vn-progress-summary"><strong>{{ s.name(expandedMember) }}的确认边界</strong>
+          <p v-for="n in expandedTree.nodes" :key="n.id">{{ tiers[n.tier] }} · {{ n.statement }}</p></div>
+      </section>
     </header>
-    <div class="vn-scroll" ref="stream">
+    <AssistantPanel v-if="s.assistantOpen" />
+    <div v-show="!s.assistantOpen" class="vn-scroll" ref="stream">
       <div class="vn-thread">
         <template v-if="run.status === 'GRILLING'">
           <div class="vn-bubble agent">
@@ -234,11 +253,7 @@ watch(
               </details>
             </form>
           </template>
-          <div v-if="mine" class="vn-panel">
-            <h3>已确认 {{ d.trees.length }} / {{ run.participantMemberIds.length }} 位</h3>
-            <span v-for="id in run.participantMemberIds" class="vn-person-state"
-              >{{ s.name(id) }} · {{ d.trees.some((t) => t.ownerMemberId === id) ? "已确认" : "梳理中" }}</span
-            >
+          <div v-if="mine && allReady && me.id === run.sponsorMemberId">
             <button
               v-if="allReady && me.id === run.sponsorMemberId"
               class="primary"
@@ -363,8 +378,7 @@ watch(
       </div>
     </div>
     <ChatComposer
-      v-if="(run.status === 'GRILLING' && !mine) || asks.length"
-      :send="send"
+      :send="(run.status === 'GRILLING' && !mine) || asks.length ? send : undefined"
       :placeholder="asks.length ? '在这里回答助手的问题…' : '说说你的目标、要求，或补充一个想法…'"
     />
   </div>
