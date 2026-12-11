@@ -10,13 +10,14 @@ import type { EventBody, WsFactory } from "../src/v30/feishu-client.js";
 import type { RegisterApp } from "../src/v30/feishu-register.js";
 import { buildApp } from "../src/app.js";
 import { signCards } from "../src/v30/feishu-cards.js";
+import { Negotiator } from "../src/v30/negotiation.js";
 
 const cleanup: (() => unknown)[] = [];
 afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
   vi.restoreAllMocks();
 });
-type Wire = { id: string; recipient?: string; root?: string; content: EventBody };
+type Wire = { id: string; recipient?: string; root?: string; content: EventBody; updates: { method: string; content: EventBody }[] };
 interface Fake {
   historyMessages: EventBody[];
   origin: string;
@@ -54,6 +55,7 @@ const buttons = (content: EventBody): EventBody[] => [
   ...(content.elements ?? []).flatMap((e: EventBody) => [...(e.actions ?? []), ...buttons(e)]),
   ...(content.tag === "button" ? [content] : [])
 ];
+const titles = (wire: Wire) => wire.updates.map(u => [u.method, u.content.header?.title.content]);
 async function setup(scenario: "human" | "relay" = "human", register?: RegisterApp) {
   const fake: Fake = await (await import(fixtureUrl)).fakeFeishu();
   cleanup.push(fake.close);
@@ -63,6 +65,7 @@ async function setup(scenario: "human" | "relay" = "human", register?: RegisterA
   let receiver: Parameters<WsFactory>[0]["receive"] | undefined;
   const close = vi.fn(),
     start = vi.fn(async () => {});
+  const beforeTurn = vi.fn(async (_data: EventBody) => {});
   const app = await buildApp({
     dataDir: dir,
     dbPath,
@@ -76,12 +79,13 @@ async function setup(scenario: "human" | "relay" = "human", register?: RegisterA
       const input = JSON.parse(String(init?.body)),
         raw = input.messages.at(-1).content;
       const data = JSON.parse(raw.slice(16, -17));
+      await beforeTurn(data);
       const user = new Headers(init?.headers).get("authorization")!.endsWith("alpha-key") ? "甲" : "乙";
       let output: unknown;
       if (data.roles) {
         const red = {
           id: "red",
-          domain: "pm",
+          domain: data.roles[0],
           parentId: null,
           tier: "HARD",
           statement: "保留" + user + "的旧版接口",
@@ -166,7 +170,18 @@ async function setup(scenario: "human" | "relay" = "human", register?: RegisterA
     push(actType, { operator: { open_id: open }, action: { value, form_value: fields } });
   const run = (id: string): V.Run =>
     JSON.parse(String(db.prepare("SELECT data FROM v30_runs WHERE id=?").get(id)?.data));
-  return { fake, app, space, member, cookie, call, db, config, push, card, click, run, close, start };
+  const runs = () => db.prepare("SELECT id FROM v30_runs WHERE scope=? ORDER BY rowid").all(space.id).map(row => run(String(row.id)));
+  const state = (memberId = member.id) => JSON.parse(String(db.prepare("SELECT data FROM v30_feishu_events WHERE spaceId=? AND id=?")
+    .get(space.id, "onboard:cli_fe15800000000001:" + memberId)?.data));
+  const wire = (open: string, action: string) => fake.messages.find(m => m.recipient === open &&
+    buttons(m.content).some(b => b.value?.action === action))!;
+  async function connectMember(open: string) {
+    await config();
+    await call("/feishu/connect", "POST");
+    await push(msgType, dm(open, (await call("/feishu/link", "POST")).command));
+    await call("/me/credential", "PUT", { provider: "openai", model: "gpt-4o-mini", apiKey: "alpha-key" });
+  }
+  return { fake, app, space, member, cookie, call, db, config, push, card, click, run, runs, state, wire, connectMember, beforeTurn, close, start };
 }
 const qrUrl = "https://accounts.feishu.cn/activate?user_code=test";
 function redirectOpenApi(fake: Fake, origin = "https://open.feishu.cn") {
@@ -228,6 +243,10 @@ describe("飞书扫码接入", () => {
     expect(done).toMatchObject({ botName: "共识助手", botOpenId: "ou_host", boundOpenId: "ou_scanner", connected: true,
       chats: [{ chatId: "oc_relay" }, { chatId: "oc_project" }] });
     expect(done).not.toHaveProperty("url");
+    const welcome = f.wire("ou_scanner", "onboard_confirm");
+    expect(titles(welcome)).toEqual([["POST", "开始协作前，先点选 3 个问题"]]);
+    expect(welcome.content.elements.filter((e: EventBody) => e.text?.content?.startsWith("问题 "))).toHaveLength(3);
+    expect(f.runs()).toHaveLength(0);
     const config = await f.call("/feishu/config");
     expect(config).toMatchObject({ appId, hasAppSecret: true, enabled: true, status: "connected",
       connectionMode: "long_connection", apiBaseUrl: "https://open.larksuite.com" });
@@ -362,6 +381,152 @@ describe("飞书扫码接入", () => {
   });
 });
 describe("飞书双向协作", () => {
+  it("问候和菜单反复打开同一张三问卡，不创建议题", async () => {
+    const f = await setup();
+    await f.config();
+    await f.call("/feishu/connect", "POST");
+    for (const text of ["你好", "菜单", "Hello！", "/help", "？"]) await f.push(msgType, dm("ou_guest", text));
+    const welcome = f.wire("ou_guest", "onboard_confirm");
+    expect(titles(welcome).map(([method]) => method)).toEqual(["POST", "PATCH", "PATCH", "PATCH", "PATCH"]);
+    expect(buttons(welcome.content).filter(b => b.type === "primary").map(b => b.text.content)).toEqual([
+      "产品 / 业务", "快速梳理（推荐 · 1–2 轮）", "智能协商（推荐）", "选好了，下一步输入需求 →"
+    ]);
+    expect(f.fake.messages).toHaveLength(1);
+    expect(f.runs()).toEqual([]);
+    expect(f.beforeTurn).not.toHaveBeenCalled();
+  });
+  it("保留需求、逐题原位高亮，确认后才新建议题；慢模型返回前其他成员仍能收到反馈", async () => {
+    const f = await setup(), open = "ou_a";
+    await f.connectMember(open);
+    const welcome = f.wire(open, "onboard_confirm");
+    expect(welcome.content.header.title.content).toBe("开始协作前，先点选 3 个问题");
+    const stale = await f.call("/runs", "POST", {
+      title: "旧空议题", objective: "之前未开始的需求", participantMemberIds: [f.member.id], negotiationConfig: { tokenBudget: 100000 }
+    });
+    await f.push(msgType, dm(open, "讨论新接口"));
+    expect(f.state()).toMatchObject({ completed: false, pendingTopic: "讨论新接口", goalKind: "new_feature" });
+    expect(welcome.content.elements[0].text.content).toContain("已记住你刚发的内容：「讨论新接口」");
+    for (const [action, key, selected] of [
+      ["onboard_role", "role", "backend"], ["onboard_goal", "goalKind", "change_align"],
+      ["onboard_delegation", "delegation", "strict"]
+    ] as const) {
+      await f.click(open, await f.card(open, action, v => v[key] === selected));
+      expect(buttons(welcome.content).filter(b => b.value.action === action && b.type === "primary").map(b => b.value[key])).toEqual([selected]);
+      expect(welcome.updates.at(-1)?.method).toBe("PATCH");
+    }
+    expect(f.runs().map(r => r.id)).toEqual([stale.id]);
+    expect(f.beforeTurn).not.toHaveBeenCalled();
+    let release!: () => void;
+    f.beforeTurn.mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
+    const confirm = await f.card(open, "onboard_confirm");
+    const submitted = f.click(open, confirm);
+    let grill: Wire;
+    try {
+      await vi.waitFor(() => expect(f.beforeTurn).toHaveBeenCalledOnce());
+      grill = f.fake.messages.find(m => m.recipient === open && m.id !== welcome.id)!;
+      expect(titles(grill)).toEqual([["POST", "正在思考 · 讨论新接口"]]);
+      await f.push(msgType, dm("ou_other", "你好"));
+      expect(f.wire("ou_other", "onboard_confirm")).toBeTruthy();
+    } finally { release?.(); }
+    await submitted;
+    const id = (await f.card(open, "grill_freeze")).runId;
+    expect(id).not.toBe(stale.id);
+    expect(f.wire(open, "grill_freeze").id).toBe(grill!.id);
+    expect(titles(grill!)).toEqual([["POST", "正在思考 · 讨论新接口"], ["PATCH", "整理我的想法 · 讨论新接口"]]);
+    expect(f.state()).toMatchObject({ completed: true, role: "backend", mode: "full", goalKind: "change_align", delegation: "strict" });
+    expect(f.state()).not.toHaveProperty("pendingTopic");
+    expect((await f.call("")).member).toMatchObject({ roles: ["backend"], kind: "code", defaultDelegationMode: "strict" });
+    expect(JSON.parse(String(f.db.prepare("SELECT data FROM v30_interviews WHERE runId=?").get(id)?.data))[0]).toMatchObject({ mode: "full", input: "讨论新接口" });
+    await f.click(open, confirm);
+    expect(f.runs()).toHaveLength(2);
+    expect(f.fake.messages.filter(m => m.recipient === open)).toHaveLength(2);
+  });
+  it.each(["场景按钮", "表单", "私聊"])("无暂存需求时展示三种场景，%s 从准备卡启动快速访谈", async source => {
+    const f = await setup(), open = "ou_pm";
+    await f.connectMember(open);
+    const welcome = f.wire(open, "onboard_confirm");
+    await f.click(open, await f.card(open, "onboard_confirm"));
+    expect(welcome.content.header.title.content).toBe("已就绪：产品 / 业务 · 快速梳理 · 智能协商（推荐）");
+    const starters = buttons(welcome.content).filter(b => b.value?.topic);
+    expect(starters.map(b => b.text.content)).toEqual(["给登录加刷新令牌，老用户不掉线", "对齐前后端新接口字段与错误码", "梳理新功能核心交互与异常态"]);
+    expect(f.runs()).toHaveLength(0);
+    const topic = source === "场景按钮" ? starters[0]!.value.topic : "保留旧版接口";
+    if (source === "私聊") await f.push(msgType, dm(open, topic));
+    else if (source === "表单") await f.click(open, await f.card(open, "onboard_topic", v => !v.topic), { topic });
+    else await f.click(open, starters[0]!.value);
+    await f.card(open, "grill_freeze");
+    expect(titles(f.wire(open, "grill_freeze"))).toEqual([["POST", "正在思考 · " + topic], ["PATCH", "整理我的想法 · " + topic]]);
+    expect(f.runs().map(r => r.objective)).toEqual([topic]);
+    expect(f.beforeTurn).toHaveBeenCalledOnce();
+  });
+  it("模型失败将占位卡改为可重试的错误，再发私聊复用原议题和消息", async () => {
+    const f = await setup(), open = "ou_retry";
+    await f.connectMember(open);
+    await f.push(msgType, dm(open, "兼容旧接口"));
+    f.beforeTurn.mockRejectedValueOnce(Error("模拟模型离线"));
+    expect((await f.click(open, await f.card(open, "onboard_confirm"))).toast.type).toBe("error");
+    const failed = f.fake.messages.find(m => m.content.header?.title.content === "处理未完成 · 兼容旧接口")!;
+    expect(titles(failed)).toEqual([["POST", "正在思考 · 兼容旧接口"], ["PATCH", "处理未完成 · 兼容旧接口"]]);
+    expect(JSON.stringify(failed.content)).toContain("重新发一句话重试");
+    await f.push(msgType, dm(open, "不能让老用户掉线"));
+    expect(f.wire(open, "grill_freeze").id).toBe(failed.id);
+    expect(titles(failed).slice(-2)).toEqual([["PATCH", "正在思考 · 兼容旧接口"], ["PATCH", "整理我的想法 · 兼容旧接口"]]);
+    expect(f.runs()).toHaveLength(1);
+    expect(f.fake.messages.filter(m => m.recipient === open)).toHaveLength(2);
+  });
+  it("飞书拒收最终卡片时，以简短错误替换同一张等待卡并保留结果", async () => {
+    const f = await setup(), open = "ou_patch";
+    await f.connectMember(open);
+    await f.push(msgType, dm(open, "梳理异常情况"));
+    const native = fetch;
+    vi.spyOn(globalThis, "fetch").mockImplementation((url, init) => {
+      if (init?.method === "PATCH" && String(init.body).includes("整理我的想法 · 梳理异常情况"))
+        return Promise.resolve(Response.json({ code: 230099, msg: "卡片格式错误" }));
+      return native(url, init);
+    });
+    expect((await f.click(open, await f.card(open, "onboard_confirm"))).toast.type).toBe("error");
+    const terminal = f.fake.messages.find(m => m.content.header?.title.content === "卡片更新未完成")!;
+    expect(titles(terminal)).toEqual([["POST", "正在思考 · 梳理异常情况"], ["PATCH", "卡片更新未完成"]]);
+    expect((await f.call("/runs/" + f.runs()[0]!.id)).context.exchanges).toHaveLength(1);
+  });
+  it("引导校验卡片收件人、角色编辑与建题权限，失败确认保留未消费的需求", async () => {
+    const f = await setup(), open = "ou_member";
+    await f.connectMember("ou_admin");
+    await f.call("/rbac", "PUT", { rbacEnabled: true });
+    await f.push(msgType, dm(open, "审核验收标准"));
+    const role = await f.card(open, "onboard_role", v => v.role === "qa");
+    expect((await f.click("ou_admin", role)).toast.type).toBe("error");
+    expect((await f.click(open, role)).toast.content).toContain("管理员");
+    await f.click(open, await f.card(open, "onboard_delegation", v => v.delegation === "strict"));
+    const confirm = await f.card(open, "onboard_confirm");
+    expect((await f.click(open, confirm)).toast.content).toContain("Sponsor");
+    expect(f.state(role.memberId)).toMatchObject({ completed: false, role: "pm", pendingTopic: "审核验收标准" });
+    const savedMember = () => JSON.parse(String(f.db.prepare("SELECT data FROM v30_members WHERE id=?").get(role.memberId)?.data));
+    expect(savedMember()).toMatchObject({ roles: ["pm"], defaultDelegationMode: "tiered" });
+    expect(f.runs()).toHaveLength(0);
+    await f.call("/rbac/" + role.memberId, "PUT", { role: "sponsor" });
+    await f.click(open, confirm);
+    expect(savedMember()).toMatchObject({ roles: ["pm"], defaultDelegationMode: "strict" });
+    expect(f.runs()).toHaveLength(1);
+  });
+  it("未完成引导也可继续旧的完整访谈，从菜单发起新需求后单独建题", async () => {
+    const f = await setup(), open = "ou_legacy";
+    await f.connectMember(open);
+    const old = await f.call("/runs", "POST", {
+      title: "旧访谈", objective: "整理现有接口", participantMemberIds: [f.member.id], negotiationConfig: { tokenBudget: 100000 }
+    });
+    await f.call("/runs/" + old.id + "/grill", "POST", { mode: "full", input: "接口向后兼容" });
+    await f.push(msgType, dm(open, "保留两端的旧字段"));
+    expect(f.state().completed).toBe(false);
+    const exchanges = (await f.call("/runs/" + old.id)).context.exchanges;
+    expect(exchanges).toHaveLength(2);
+    expect(exchanges[1]).toMatchObject({ mode: "full", input: "保留两端的旧字段" });
+    await f.push(msgType, dm(open, "新需求"));
+    await f.push(msgType, dm(open, "对齐新的验收规则"));
+    expect(f.state().pendingTopic).toBe("对齐新的验收规则");
+    await f.click(open, await f.card(open, "onboard_confirm"));
+    expect(f.runs().map(r => r.title)).toEqual(["旧访谈", "对齐新的验收规则"]);
+  });
   it("分页群清单、缓存租户令牌、加密保存凭证；HTTP 验签解密和重复事件", async () => {
     const f = await setup(),
       verify = randomUUID(),
@@ -422,8 +587,11 @@ describe("飞书双向协作", () => {
     expect((await post({ ...e, header: { ...e.header, token: "wrong" } })).statusCode).toBe(403);
     const twice = await Promise.all([post(e), post(e, false, true)]);
     expect(twice.map((r) => r.statusCode)).toEqual([200, 200]);
-    expect(f.db.prepare("SELECT count(*) AS n FROM v30_interviews").get()?.n).toBe(1);
+    expect(f.db.prepare("SELECT count(*) AS n FROM v30_interviews").get()?.n).toBe(0);
     expect(f.fake.messages.filter((m) => m.recipient === "ou_new")).toHaveLength(1);
+    const welcome = f.wire("ou_new", "onboard_confirm");
+    expect(titles(welcome)).toEqual([["POST", "开始协作前，先点选 3 个问题"]]);
+    expect(welcome.content.elements[0].text.content).toContain("确认上线");
     await f.call("/feishu/disconnect", "POST");
     expect((await post(e)).statusCode).toBe(403);
   });
@@ -439,12 +607,14 @@ describe("飞书双向协作", () => {
     expect((await callback("feishu/events", incoming)).statusCode).toBe(200);
     const action = body(actType, {
       operator: { open_id: "ou_new" },
-      action: { value: await f.card("ou_new", "tier", (v) => v.tier === "HARD") }
+      action: { value: await f.card("ou_new", "onboard_confirm") }
     });
     Object.assign(action.header, { token });
     const first = (await callback("spaces/" + f.space.id + "/feishu/card-action", action)).json();
     expect(first.toast.type).toBe("success");
     expect((await callback("feishu/card-action", action)).json()).toEqual(first);
+    expect(f.wire("ou_new", "grill_freeze")).toBeTruthy();
+    expect(f.runs()).toHaveLength(1);
     const updated = await f.app.inject({
       method: "PUT",
       url: "/api/v30/spaces/" + f.space.id + "/feishu/config",
@@ -475,7 +645,7 @@ describe("飞书双向协作", () => {
       "ou_first"
     );
   });
-  it("从飞书自动入组、追问、选项、共签、方案 D、原文签收直到冻结", async () => {
+  it.each(["私聊", "卡片", "协商中断"])("飞书追问与团队决策（%s）", async replyBy => {
     const f = await setup();
     await f.config();
     await f.call("/feishu/connect", "POST");
@@ -484,36 +654,66 @@ describe("飞书双向协作", () => {
     await f.push(msgType, dm("ou_a", link.command));
     await f.call("/me/credential", "PUT", { provider: "openai", model: "gpt-4o-mini", apiKey: "alpha-key" });
     await f.push(msgType, dm("ou_b", "讨论新接口"));
+    await f.click("ou_b", await f.card("ou_b", "onboard_confirm"));
     const id = (await f.card("ou_b", "grill_freeze")).runId;
     await f.click("ou_b", await f.card("ou_b", "bind_ai"), { key: "beta-secret" });
     expect(JSON.stringify(f.db.prepare("SELECT data FROM v30_feishu_events").all())).not.toContain("beta-secret");
     await f.push(msgType, dm("ou_b", "旧版要兼容"));
+    await f.click("ou_a", await f.card("ou_a", "onboard_list"));
+    await f.click("ou_a", await f.card("ou_a", "onboard_resume", v => v.runId === id));
+    await f.click("ou_a", await f.card("ou_a", "onboard_confirm"));
     await f.push(msgType, dm("ou_a", "兼容甲端"));
     const tier = await f.card("ou_b", "tier", (v) => v.nodeId === "ux" && v.tier === "DELEGATED");
     await f.click("ou_b", tier);
     const confirm = await f.card("ou_b", "grill_freeze");
     expect((await f.click("ou_a", confirm)).toast.type).toBe("error");
     await f.click("ou_b", confirm);
+    const lastGrill = f.wire("ou_a", "grill_freeze");
     await f.click("ou_a", await f.card("ou_a", "grill_freeze"));
     const ask = await vi.waitFor(() => {
       const wire = f.fake.messages.find((m) => m.content.header?.title?.content?.includes("请你确认"));
       expect(wire).toBeTruthy();
       return wire!;
     });
-    await f.push(msgType, dm(ask.recipient!, "旧版接口继续可用"));
+    expect(lastGrill.updates.some(u => u.method === "PATCH" && JSON.stringify(u.content).includes("全员已齐"))).toBe(true);
+    expect(JSON.stringify(lastGrill.content)).not.toContain("全员已齐");
+    await f.push(msgType, dm(ask.recipient!, "菜单"));
+    if (replyBy === "协商中断") vi.spyOn(Negotiator.prototype, "drive").mockRejectedValueOnce(Error("模拟协商中断"));
+    if (replyBy === "私聊") await f.push(msgType, dm(ask.recipient!, "旧版接口继续可用"));
+    else await f.click(ask.recipient!, await f.card(ask.recipient!, "answer"), { answer: "旧版接口继续可用" });
+    if (replyBy === "协商中断") {
+      expect(titles(ask).slice(-2)).toEqual([["PATCH", "已收到回答，正在继续协商..."], ["PATCH", "回答已保存，协商未完成 · 讨论新接口"]]);
+      expect((await f.call("/runs/" + id)).messages.filter((m: EventBody) => m.kind === "HUMAN_REPLY")).toHaveLength(1);
+      return;
+    }
     await vi.waitFor(() => expect(f.run(id).status).toBe("AWAITING_DECISIONS"));
+    expect(titles(ask).slice(-2)).toEqual([["PATCH", "已收到回答，正在继续协商..."], ["PATCH", "已提交回答"]]);
     expect(
       f.db
         .prepare("SELECT 1 FROM v30_messages WHERE scope=? AND json_extract(data,'$.kind')='HUMAN_REPLY'")
         .get(id)
     ).toBeTruthy();
     const preset = await f.card("ou_a", "preset", (v) => v.option === "A");
+    const decision = f.fake.messages.find(m => m.recipient === "ou_a" && buttons(m.content).some(b => b.value?.cardId === preset.cardId))!;
     await f.click("ou_a", preset);
     await f.click("ou_b", await f.card("ou_b", "bounce"), { rationale: "补充验收方式" });
-    await f.click("ou_a", await f.card("ou_a", "custom", (v) => v.cardId === preset.cardId), {
+    const custom = () => f.card("ou_a", "custom", (v) => v.cardId === preset.cardId);
+    if (replyBy === "卡片") {
+      f.beforeTurn.mockRejectedValueOnce(Error("模拟核对失败"));
+      const result = await f.click("ou_a", await custom(), { statement: "两端保留旧版", rationale: "都能通过验收" });
+      expect(result.toast.type).toBe("error");
+      expect(JSON.stringify(decision.content)).toContain("核对未完成");
+      expect(buttons(decision.content).some(b => b.value.action === "custom")).toBe(true);
+    }
+    const before = decision.updates.length;
+    await f.click("ou_a", await custom(), {
       statement: "保留旧版，灰度期间双读",
       rationale: "按两端兼容用例验收"
     });
+    const after = titles(decision).slice(before);
+    expect(after).toContainEqual(["PATCH", expect.stringContaining("正在核对方案 D")]);
+    expect(after.at(-1)).toEqual(["PATCH", expect.stringContaining("团队决策")]);
+    expect(buttons(decision.content).some(b => b.value.action === "confirm_d")).toBe(true);
     await f.click("ou_a", await f.card("ou_a", "confirm_d"));
     await f.click("ou_b", await f.card("ou_b", "agree"));
     const other = (v: EventBody) => v.cardId !== preset.cardId;
@@ -552,6 +752,7 @@ describe("飞书双向协作", () => {
       await f.push(msgType, dm("ou_a", link.command));
       await f.call("/me/credential", "PUT", { provider: "openai", model: "gpt-4o-mini", apiKey: "alpha-key" });
       await f.push(msgType, dm("ou_a", "确认兼容性"));
+      await f.click("ou_a", await f.card("ou_a", "onboard_confirm"));
       const confirm = await f.card("ou_a", "grill_freeze");
       await f.click("ou_a", confirm);
       let q: Wire | undefined;

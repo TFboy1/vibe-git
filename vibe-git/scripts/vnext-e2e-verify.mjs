@@ -684,6 +684,10 @@ async function walkthrough() {
   await visible(p.getByText("已自动绑定你的飞书账号", {exact:true}));
   assert.ok(frames.some(f => f.page === p && f.kind === "feishu.connected" && f.entityId === started.sessionId));
   assert.equal((await getFS("")).member.imHandles.feishu, "ou_pm");
+  const feishuButtons = card => card.content.elements.flatMap(e => [...(e.actions ?? []), ...(e.elements ?? [])]).filter(b => b.value);
+  const welcome = await until(() => fsBot.messages.find(m => m.recipient === "ou_pm" &&
+    m.content.header?.title.content === "开始协作前，先点选 3 个问题"), "proactive scanner DM");
+  assert.equal(welcome.content.elements.filter(e => e.text?.content.startsWith("问题 ")).length, 3);
   const relay = p.locator("details.fs-relay");
   assert.equal(await relay.evaluate(el => el.open), false);
   await visible(btn(p,"下一步：连接 AI 助手 →"));
@@ -708,15 +712,44 @@ async function walkthrough() {
   await until(async()=>(await getFS("/feishu/config")).allowExternalAgentReplies,"relay enabled");
   function dm(text){ fsBot.send("im.message.receive_v1",{sender:{sender_type:"user",sender_id:{open_id:"ou_pm"}},
     message:{message_id:"om_"+crypto.randomUUID(),message_type:"text",chat_type:"p2p",content:JSON.stringify({text})}}); }
+  const clickCard = (value, form_value = {}) => fsBot.send("card.action.trigger",{operator:{open_id:"ou_pm"},action:{value,form_value}});
+  for (const text of ["你好", "菜单"]) {
+    const count = welcome.updates.length;
+    dm(text);
+    await until(() => welcome.updates.length > count, "menu DM patched in place");
+    assert.equal(welcome.updates.at(-1).method, "PATCH");
+    assert.equal((await getFS("")).runs.length, 0);
+  }
   dm("飞书话题测试");
-  const card=await until(()=>fsBot.messages.find(m=>m.recipient==="ou_pm" && m.type==="interactive"),"grill in Feishu");
-  const confirm=card.content.elements.flatMap(e=>e.actions??[]).find(b=>b.value.action==="grill_freeze");
+  await until(() => welcome.content.elements[0].text?.content.includes("已记住你刚发的内容：「飞书话题测试」"), "saved topic");
+  for (const [action, field, value] of [["onboard_role","role","pm"], ["onboard_goal","goalKind","change_align"],
+    ["onboard_delegation","delegation","tiered"]]) {
+    const count = welcome.updates.length, pick = () => feishuButtons(welcome).find(b => b.value.action === action && b.value[field] === value);
+    clickCard(pick().value);
+    await until(() => welcome.updates.length > count && pick().type === "primary", "selected " + value);
+  }
+  assert.equal((await getFS("")).runs.length, 0);
+  const confirmAt = performance.now();
+  clickCard(feishuButtons(welcome).find(b => b.value.action === "onboard_confirm").value);
+  const card = await until(() => fsBot.messages.find(m => m.recipient === "ou_pm" && m.type === "interactive" &&
+    feishuButtons(m).some(b => b.value.action === "grill_freeze")), "grill in Feishu");
+  const transitions = () => card.updates.map(u => [u.method, u.content.header.title.content]);
+  assert.deepEqual(transitions(), [["POST","正在思考 · 飞书话题测试"], ["PATCH","整理我的想法 · 飞书话题测试"]]);
+  assert.equal(fsBot.messages.filter(m => m.recipient === "ou_pm").length, 2);
+  assert.equal((await getFS("")).runs.length, 1);
+  const confirm=feishuButtons(card).find(b=>b.value.action==="grill_freeze");
   const bind=card.content.elements.flatMap(e=>e.elements??[]).find(b=>b.value?.action==="bind_ai").value;
   fsBot.send("card.action.trigger",{operator:{open_id:"ou_pm"},action:{value:bind,form_value:{key:keyFor.get("pm")}}});
   await until(()=>!card.content.elements.some(e=>e.name==="form_bind_ai"),"personal AI enabled through Feishu");
+  const beforeGrill = card.updates.length, beforeTurns = fx.turns.length, dmAt = performance.now();
   dm("保持老用户登录");
   await until(()=>card.content.elements.flatMap(e=>e.actions??[]).some(b=>b.value.revision && b.value.revision!==confirm.value.revision),"continued interview");
   const value=card.content.elements.flatMap(e=>e.actions??[]).find(b=>b.value.action==="grill_freeze").value;
+  assert.deepEqual(transitions().slice(beforeGrill), [["PATCH","正在思考 · 飞书话题测试"], ["PATCH","整理我的想法 · 飞书话题测试"]]);
+  assert.ok(fx.turns.slice(beforeTurns).some(t => t.role === "local_grill" && t.bill === "pm"));
+  out("扫码后主动私聊三问，问候与菜单零建题、需求暂存、按钮原位高亮；访谈占位 POST 后按同一消息 ID PATCH，个人 AI 追问再原位更新");
+  console.log("  本机飞书夹具收到等待卡：确认建题 " + Math.round(card.updates[0].at - confirmAt) +
+    " ms，后续私聊 " + Math.round(card.updates[beforeGrill].at - dmAt) + " ms");
   fsBot.send("card.action.trigger",{operator:{open_id:"ou_pm"},action:{value}});
   const query=await until(()=>fsBot.messages.find(m=>m.root && m.content.text.includes('"kind":"CLARIFY_QUERY"')),"Feishu thread query");
   const envelope=JSON.parse(query.content.text.match(/\[VG-AGENT (.*)\]$/s)[1]);

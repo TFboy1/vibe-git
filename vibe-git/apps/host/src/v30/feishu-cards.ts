@@ -9,9 +9,9 @@ const btn = (label: string, value: object, primary = false) => ({
   type: primary ? "primary" : "default"
 });
 const actions = (...buttons: object[]) => ({ tag: "action", actions: buttons });
-const card = (title: string, elements: object[]) => ({
+const card = (title: string, elements: object[], template = "blue") => ({
   config: { wide_screen_mode: true, update_multi: true },
-  header: { template: "blue", title: plain(title) },
+  header: { template, title: plain(title) },
   elements
 });
 const form = (label: string, value: object, fields: [string, string][]) => ({
@@ -32,6 +32,76 @@ const aiForm = (value: object) => [
   line("需要个人 AI 时，可在此私聊表单连接 OpenAI。密钥经飞书传到本机后加密保存。"),
   form("连接我的 AI 助手", { ...value, action: "bind_ai" }, [["key", "个人 OpenAI API Key"]])
 ];
+export interface FeishuOnboardState {
+  completed: boolean;
+  role: V.DomainRole;
+  mode: "fast" | "full";
+  delegation: V.DelegationMode;
+  goalKind: "new_feature" | "change_align" | "quick_chat";
+  pendingTopic?: string;
+  // null reserves the next message for a new topic. A run id explicitly selects a conversation.
+  topicRunId?: string | null;
+}
+const roles: Record<V.DomainRole, string> = {
+  pm: "产品 / 业务", design: "设计", frontend: "前端", backend: "后端", qa: "测试", lead: "负责人",
+  mobile: "移动端", infra: "基础设施"
+};
+const goals = {
+  new_feature: "快速梳理（推荐 · 1–2 轮）", change_align: "深度梳理（完整访谈）", quick_chat: "先聊聊想法"
+};
+const delegations: Record<V.DelegationMode, string> = {
+  tiered: "智能协商（推荐）", strict: "严格先问我", autonomous_ratify: "全权代理谈完再批"
+};
+export const runStatus: Record<V.Run["status"], string> = {
+  GRILLING: "梳理想法中", NEGOTIATING: "助手协商中", AWAITING_DECISIONS: "等待团队决策", AWAITING_SIGNOFF: "等待签收",
+  OVERLAP_BLOCKED: "等待上游议题", FROZEN_EXECUTING: "执行中", COMPLETED: "已完成", ABORTED: "已中止"
+};
+export const thinkingCard = (title: string, detail: string) => card(title, [line(detail)], "wathet");
+export function onboardCard(member: V.Member, state: FeishuOnboardState) {
+  const memberId = member.id;
+  const preview = Array.from(state.pendingTopic ?? "");
+  const roleButton = (role: V.DomainRole) => btn(roles[role], { action: "onboard_role", memberId, role }, state.role === role);
+  return card("开始协作前，先点选 3 个问题", [
+    ...(preview.length ? [line("已记住你刚发的内容：「" + preview.slice(0, 100).join("") +
+      (preview.length > 100 ? "…" : "") + "」，先点选下面 3 个问题（约 10 秒），点确认后马上开始梳理！")] : []),
+    line("问题 1 · 你的角色是什么？"),
+    actions(roleButton("pm"), roleButton("design"), roleButton("frontend")),
+    actions(roleButton("backend"), roleButton("qa"), roleButton("lead"),
+      ...(["mobile", "infra"].includes(state.role) ? [roleButton(state.role)] : [])),
+    line("问题 2 · 这次想怎么梳理？"),
+    actions(...Object.entries(goals).map(([goalKind, label]) =>
+      btn(label, { action: "onboard_goal", memberId, goalKind }, state.goalKind === goalKind))),
+    line("问题 3 · 遇到分歧时，AI 帮我把握到什么程度？"),
+    actions(...Object.entries(delegations).map(([delegation, label]) =>
+      btn(label, { action: "onboard_delegation", memberId, delegation }, state.delegation === delegation))),
+    actions(btn(preview.length ? "选好了，开始梳理「" + preview.slice(0, 12).join("") + "」→" : "选好了，下一步输入需求 →",
+      { action: "onboard_confirm", memberId }, true), btn("查看进行中的议题", { action: "onboard_list", memberId }))
+  ]);
+}
+export function startTopicCard(member: V.Member, state: FeishuOnboardState) {
+  const topic = { action: "onboard_topic", memberId: member.id };
+  return card("已就绪：" + [roles[state.role], state.mode === "fast" ? "快速梳理" : "深度梳理", delegations[state.delegation]].join(" · "), [
+    ...["给登录加刷新令牌，老用户不掉线", "对齐前后端新接口字段与错误码", "梳理新功能核心交互与异常态"]
+      .map(text => actions(btn(text, { ...topic, topic: text }))),
+    form("开始整理需求", topic, [["topic", "说说你想做的需求"]]),
+    line("也可以直接发一条私聊消息开始"),
+    actions(btn("重新选择角色与偏好", { action: "onboard_open", memberId: member.id }))
+  ]);
+}
+export function activeRunsCard(member: V.Member, runs: V.Run[], page = 0) {
+  const memberId = member.id, size = 12;
+  page = Math.max(0, Math.min(page, Math.ceil(runs.length / size) - 1));
+  return card("进行中的议题", [
+    ...(!runs.length ? [line("你目前没有进行中的议题。")] : []),
+    ...runs.slice(page * size, (page + 1) * size).flatMap(run => [
+      line(run.title + " · " + runStatus[run.status]),
+      actions(btn("继续这个议题", { action: "onboard_resume", memberId, runId: run.id }))
+    ]),
+    actions(...(page ? [btn("上一页", { action: "onboard_list", memberId, page: page - 1 })] : []),
+      ...((page + 1) * size < runs.length ? [btn("下一页", { action: "onboard_list", memberId, page: page + 1 })] : []),
+      btn("发起新需求", { action: "onboard_open", memberId }, true))
+  ]);
+}
 const tiers = { HARD: "必须满足", FLEXIBLE: "可协商", DELEGATED: "交给助手", OPEN_Q: "待澄清" };
 export function grillCard(
   run: V.Run,
@@ -59,6 +129,10 @@ export function grillCard(
   ]);
 }
 export const notice = (title: string, text: string) => card(title, [line(text)]);
+export const inviteCard = (run: V.Run, memberId: string) => card("邀请你参与 · " + run.title, [
+  line("进入议题后，直接私聊回复你的想法即可开始梳理。"),
+  actions(btn("继续这个议题", { action: "onboard_resume", memberId, runId: run.id }, true))
+]);
 export function askCard(run: V.Run, memberId: string, msg: V.NegotiationMessage, options: string[]) {
   return card("请你确认 · " + run.title, [
     line(msg.body),
@@ -81,11 +155,11 @@ const anchor = (a: V.FactAnchor) => {
       return a.path + " 第 " + a.startLine + "–" + a.endLine + " 行";
   }
 };
-export function decisionCard(c: V.DecisionCard, member: V.Member) {
+export function decisionCard(c: V.DecisionCard, member: V.Member, error?: string) {
   const memberId = member.id;
   const base = { runId: c.runId, cardId: c.id, memberId, revision: hash(JSON.stringify(c)) };
   const value = (action: string, extra = {}) => ({ ...base, action, ...extra });
-  const els: object[] = [line(c.summary), ...c.evidenceAnchors.map((a) => line(anchor(a)))];
+  const els: object[] = [...(error ? [line(error)] : []), line(c.summary), ...c.evidenceAnchors.map((a) => line(anchor(a)))];
   if (c.selectedOutcome)
     els.push(line("当前结论 · " + c.selectedOutcome.finalStatement + "\n理由 · " + c.selectedOutcome.rationale));
   if (c.status === "OPEN")
@@ -100,7 +174,8 @@ export function decisionCard(c: V.DecisionCard, member: V.Member) {
   ) {
     if (c.customOptionD)
       els.push(
-        line("方案 D · " + c.customOptionD.statement + "\n" + (c.customOptionD.ambiguityNotes ?? "正在核对表述"))
+        line("方案 D · " + c.customOptionD.statement + "\n" + (c.customOptionD.checkStatus === "failed"
+          ? "核对未完成，可修改后重新提交或撤回。" : c.customOptionD.ambiguityNotes ?? "正在核对表述"))
       );
     if (!V.canRunOnHost(member.computeBackend.primary)) els.push(...aiForm(base));
     els.push(

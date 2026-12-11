@@ -149,10 +149,14 @@ export async function fakeFeishu() {
     else if(req.method==="GET") result.data={items:historyMessages};
     else if(req.method==="PATCH") {
       const msg=messages.find(m=>m.id===url.pathname.split("/").pop());
-      if(msg) msg.content=JSON.parse(body.content); else result.code=3;
+      if(msg) {
+        msg.content=JSON.parse(body.content);
+        msg.updates.push({method:"PATCH",content:msg.content,at:performance.now()});
+      } else result.code=3;
     } else {
       const msg={id:"om_"+randomUUID(),root:url.pathname.endsWith("/reply")?url.pathname.split("/").at(-2):null,
         recipient:body.receive_id,type:body.msg_type,content:JSON.parse(body.content)};
+      msg.updates=[{method:"POST",content:msg.content,at:performance.now()}];
       messages.push(msg);
       result.data={message_id:msg.id,...(msg.root || msg.recipient==="oc_relay"?{thread_id:"omt_"+(msg.root??msg.id)}:{})};
     }

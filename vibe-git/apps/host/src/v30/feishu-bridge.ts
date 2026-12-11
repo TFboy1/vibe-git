@@ -321,7 +321,12 @@ export class FeishuBridge {
       db
         .prepare("UPDATE v30_feishu_events SET data=? WHERE spaceId=? AND id=?")
         .run(JSON.stringify(data), space, id);
-    const task = (this.tasks.get(space) ?? Promise.resolve())
+    // Serialize edits and projections of a decision together. Other conversations can show
+    // feedback while a model runs, and each member's DM/onboarding inputs stay in order.
+    const decisionId = work.type === "out" ? (work.kind.startsWith("card.") ? work.entity : undefined) : work.event.action?.value?.cardId;
+    const lane = JSON.stringify(decisionId ? [space, "decision", decisionId] : [space, work.type,
+      work.type === "out" ? work.runId : work.event.operator?.open_id ?? work.event.sender?.sender_id?.open_id]);
+    const task = (this.tasks.get(lane) ?? Promise.resolve())
       .catch(() => {})
       .then(async () => {
         const c = this.config(space);
@@ -350,10 +355,10 @@ export class FeishuBridge {
       })
       .finally(() => {
         this.active.delete(key);
-        if (this.tasks.get(space) === task) this.tasks.delete(space);
+        if (this.tasks.get(lane) === task) this.tasks.delete(lane);
       });
     this.active.set(key, task);
-    this.tasks.set(space, task);
+    this.tasks.set(lane, task);
     return task;
   }
   private async scanThread(c: V.FeishuBridgeConfig, t: V.FeishuRunThread, from: number) {

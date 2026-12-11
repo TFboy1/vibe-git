@@ -1,4 +1,4 @@
-Windows 本机 / TFboy1/vnext-dev / 基线 c660e93 / 2026-12-10T10:39:55.6141856Z
+Windows 本机 / TFboy1/vnext-dev / 基线 0c50a71 / 2026-12-11T02:55:39.939Z
 工作目录 vibe-git/
 TEMP、TMP、TMPDIR 均设为当前用户的 LOCALAPPDATA\Temp。
 
@@ -34,7 +34,6 @@ $ npm run typecheck
 
 > @vibe-git/protocol@0.1.0 typecheck
 > tsc -p tsconfig.json --noEmit
-
 exit 0
 
 $ npm run test
@@ -57,69 +56,66 @@ $ npm run test
 
  RUN  v3.2.7 C:/Users/86150/orca/workspaces/vibe-git/vnext-dev/vibe-git/apps/host
 
- ✓ test/migrations.test.ts (3 tests) 879ms
-   ✓ 迁移前备份，保留 ID、版本和原始 JSON，重启不重复导入  611ms
- ✓ test/v21-contract.test.ts (5 tests) 2013ms
-   ✓ 契约先行的阶段与并行切片 > 缺席成员需显式跳过，并冻结本轮参与者与需求版本  590ms
-   ✓ 契约先行的阶段与并行切片 > 草稿修订、已读版本和契约确认失效受角色及并发限制  395ms
-   ✓ 契约先行的阶段与并行切片 > 变更保存提交时 Git 快照，全队可读正文，过期开工被拒绝  338ms
-   ✓ 契约先行的阶段与并行切片 > 详细主线、双方确认、Mock 门禁与真实集成完成门禁  349ms
-   ✓ 契约先行的阶段与并行切片 > 未开工阶段可按已发布需求原子重编排，旧切片归档；开工后拒绝  335ms
- ✓ test/workspace.test.ts (8 tests) 2446ms
-   ✓ 轻量快照不传历史正文，旧 bootstrap 保持完整；游标分页稳定且详情按需读取  709ms
-   ✓ 混合变更历史游标不重复遗漏，历史消息和任务可按 ID 读取且检查身份  417ms
- ✓ test/v30-phase3.test.ts (11 tests) 2531ms
-   ✓ 独立扇出、在线 Runner、跨成员拒绝、重复完成幂等  1108ms
- ✓ test/v30-codex-oauth.test.ts (6 tests) 2660ms
-   ✓ 设备授权可重复打开，解析分片和 ANSI；确认后启用检测到的默认模型  679ms
-   ✓ 远端与反代请求看不到设备码、不能启用宿主算力；只有发起授权的成员能取消  328ms
-   ✓ 同一个人的本机订阅完成访谈、主持、代理查证和方案 D，按回合校验输出和记录用量  1010ms
- ✓ test/v30-phase4.test.ts (10 tests) 3301ms
-   ✓ 回环中继绑定固定平台路径，跨地址配置需要独立凭证  571ms
-   ✓ 六个并行 Run 中协商静默，四平台按收件人与 Run 聚合，票据单用且过期失效  1290ms
-   ✓ 人为提问、微对齐、签收摘要及闭环度量来自真实转移  550ms
- ✓ test/coordination.test.ts (17 tests) 4140ms
-   ✓ 共享需求与可选执行 > 历史房间已发布需求后仍可创建和更新个人计划，保持原流程和作者权限  564ms
-   ✓ 共享需求与可选执行 > 历史变更、原有 PR 与通知通过同一记录关联，已采纳事件不再显示为当前待审核  334ms
-   ✓ 共享需求与可选执行 > AI 草稿无实际变化或任务范围改变时拒绝结果，不修改正式任务  308ms
- ✓ test/v20.test.ts (18 tests) 4809ms
-   ✓ Vibe-Git v0.20 Host > 空闲作业轮询保持长连接，直到客户端断开  804ms
-   ✓ Vibe-Git v0.20 Host > 动态加入、邀请轮换、会话票据和撤销不会泄漏凭据  328ms
-   ✓ Vibe-Git v0.20 Host > 完成对齐、发布、显式开工、同步并由成员确认完成  319ms
-   ✓ Vibe-Git v0.20 Host > 批量变更只能由队长强制审核，且只暂停受影响任务并等待应用  310ms
-   ✓ Vibe-Git v0.20 Host > 长变更分片摘要后才发起轻检，单个审核输入不越预算  445ms
-   ✓ Vibe-Git v0.20 Host > 大提案先分片摘要再对齐，冻结版本且每次输入不越预算  347ms
-   ✓ Vibe-Git v0.20 Host > 长需求经摘要审核后应用增量修订，不丢失旧需求原文  402ms
- ✓ test/agile.test.ts (54 tests) 9746ms
-   ✓ 过期租约由作业模块恢复，非法错误码不改变租约，迟到开工被拒绝  499ms
-   ✓ 超敏捷协作 > 冲突反馈后修正为独立文件，保存和发布入口也返回具体冲突  309ms
-   ✓ 超敏捷协作 > 进度事件校验租约并去重，不修改需求流程版本，历史可分页读取和重启恢复  312ms
- ✓ test/v30-phase2.test.ts (6 tests) 11684ms
-   ✓ 真实双仓与 PRD → 事实先查 → 主持和成员查证 → 接口契约与共签 → 冻结推送 ADR  7054ms
-   ✓ 增量镜像、签名 webhook、历史行号、修订隔离、精确检索回退与读取边界  3186ms
-   ✓ 结构清单识别跨语言声明，单次同步持久化归一化向量  1135ms
- ✓ test/v30-phase1.test.ts (10 tests) 14446ms
-   ✓ Phase 1 四成员 Web 协议闭环 > 个人访谈 → 有界协商与 HARD 拦截 → D 方案共签与两次反提 → 单一签收稿、ADR、WS 续传  3455ms
-   ✓ 信封加密独立 DEK、持久 KEK、历史凭据轮换与身份绑定  1291ms
-   ✓ 三级授权让步消解软冲突，仅原文旁挂个人 Diff，第三轮停止  1337ms
-   ✓ 并发签收快照不可覆盖新修订，重新签收后建立 ADR 继承链  1305ms
-   ✓ 硬护栏 token  1141ms
-   ✓ 硬护栏 time  1342ms
-   ✓ 硬护栏 warning  1159ms
-   ✓ 硬护栏 invalid  1119ms
-   ✓ 硬护栏 rounds  1120ms
-   ✓ ASK_HUMAN 仅本人答复，原始 HARD 不可变；策略矩阵与领域主责  1176ms
- ✓ test/v30-feishu-bridge.test.ts (16 tests) 16951ms
-   ✓ 飞书扫码接入 > 生成真实二维码，按租户域名连接，保留成员资料，数据库和 API 仅含加密凭证  1212ms
-   ✓ 飞书扫码接入 > 二维码准备较慢时先返回 starting，仍可获取并取消  1672ms
-   ✓ 飞书双向协作 > 从飞书自动入组、追问、选项、共签、方案 D、原文签收直到冻结  1141ms
-   ✓ 飞书双向协作 > 实时事件 仅能完成当前话题的作业，保护 HARD、证据和私聊  421ms
-   ✓ 飞书双向协作 > 话题历史 仅能完成当前话题的作业，保护 HARD、证据和私聊  10156ms
+ ✓ test/migrations.test.ts (3 tests) 772ms
+   ✓ 迁移前备份，保留 ID、版本和原始 JSON，重启不重复导入  536ms
+ ✓ test/v21-contract.test.ts (5 tests) 1746ms
+   ✓ 契约先行的阶段与并行切片 > 缺席成员需显式跳过，并冻结本轮参与者与需求版本  581ms
+   ✓ 契约先行的阶段与并行切片 > 草稿修订、已读版本和契约确认失效受角色及并发限制  322ms
+   ✓ 契约先行的阶段与并行切片 > 详细主线、双方确认、Mock 门禁与真实集成完成门禁  306ms
+ ✓ test/workspace.test.ts (8 tests) 2306ms
+   ✓ 轻量快照不传历史正文，旧 bootstrap 保持完整；游标分页稳定且详情按需读取  725ms
+   ✓ 混合变更历史游标不重复遗漏，历史消息和任务可按 ID 读取且检查身份  379ms
+ ✓ test/v30-codex-oauth.test.ts (7 tests) 2338ms
+   ✓ 设备授权可重复打开，解析分片和 ANSI；确认后启用检测到的默认模型  640ms
+   ✓ 同一个人的本机订阅完成访谈、主持、代理查证和方案 D，按回合校验输出和记录用量  740ms
+ ✓ test/v30-phase3.test.ts (11 tests) 2582ms
+   ✓ 独立扇出、在线 Runner、跨成员拒绝、重复完成幂等  1291ms
+ ✓ test/v30-phase4.test.ts (10 tests) 3520ms
+   ✓ 回环中继绑定固定平台路径，跨地址配置需要独立凭证  756ms
+   ✓ 六个并行 Run 中协商静默，四平台按收件人与 Run 聚合，票据单用且过期失效  1416ms
+   ✓ 人为提问、微对齐、签收摘要及闭环度量来自真实转移  453ms
+ ✓ test/coordination.test.ts (17 tests) 3909ms
+   ✓ 共享需求与可选执行 > 历史房间已发布需求后仍可创建和更新个人计划，保持原流程和作者权限  551ms
+   ✓ 共享需求与可选执行 > AI 草稿无实际变化或任务范围改变时拒绝结果，不修改正式任务  320ms
+   ✓ 共享需求与可选执行 > 受影响任务缺失 update 或返回 null 时不能作为可发布的修订草稿  345ms
+   ✓ 共享需求与可选执行 > 需求规划或影响建议失败时发布事件，页面能结束分析中状态  313ms
+ ✓ test/v20.test.ts (18 tests) 4577ms
+   ✓ Vibe-Git v0.20 Host > 空闲作业轮询保持长连接，直到客户端断开  765ms
+   ✓ Vibe-Git v0.20 Host > 长变更分片摘要后才发起轻检，单个审核输入不越预算  448ms
+   ✓ Vibe-Git v0.20 Host > 大提案先分片摘要再对齐，冻结版本且每次输入不越预算  371ms
+   ✓ Vibe-Git v0.20 Host > 长需求经摘要审核后应用增量修订，不丢失旧需求原文  399ms
+ ✓ test/agile.test.ts (54 tests) 9117ms
+   ✓ 过期租约由作业模块恢复，非法错误码不改变租约，迟到开工被拒绝  506ms
+   ✓ 超敏捷协作 > 进度事件校验租约并去重，不修改需求流程版本，历史可分页读取和重启恢复  361ms
+ ✓ test/v30-phase2.test.ts (6 tests) 10983ms
+   ✓ 真实双仓与 PRD → 事实先查 → 主持和成员查证 → 接口契约与共签 → 冻结推送 ADR  7335ms
+   ✓ 增量镜像、签名 webhook、历史行号、修订隔离、精确检索回退与读取边界  2641ms
+   ✓ 结构清单识别跨语言声明，单次同步持久化归一化向量  796ms
+ ✓ test/v30-phase1.test.ts (10 tests) 12629ms
+   ✓ Phase 1 四成员 Web 协议闭环 > 个人访谈 → 有界协商与 HARD 拦截 → D 方案共签与两次反提 → 单一签收稿、ADR、WS 续传  3548ms
+   ✓ 信封加密独立 DEK、持久 KEK、历史凭据轮换与身份绑定  1366ms
+   ✓ 三级授权让步消解软冲突，仅原文旁挂个人 Diff，第三轮停止  1252ms
+   ✓ 并发签收快照不可覆盖新修订，重新签收后建立 ADR 继承链  1078ms
+   ✓ 硬护栏 token  989ms
+   ✓ 硬护栏 time  1164ms
+   ✓ 硬护栏 warning  834ms
+   ✓ 硬护栏 invalid  822ms
+   ✓ 硬护栏 rounds  752ms
+   ✓ ASK_HUMAN 仅本人答复，原始 HARD 不可变；策略矩阵与领域主责  821ms
+ ✓ test/v30-feishu-bridge.test.ts (27 tests) 19368ms
+   ✓ 飞书扫码接入 > 生成真实二维码，按租户域名连接，保留成员资料，数据库和 API 仅含加密凭证  905ms
+   ✓ 飞书扫码接入 > 二维码准备较慢时先返回 starting，仍可获取并取消  1659ms
+   ✓ 飞书双向协作 > 保留需求、逐题原位高亮，确认后才新建议题；慢模型返回前其他成员仍能收到反馈  410ms
+   ✓ 飞书双向协作 > 飞书追问与团队决策（私聊）  995ms
+   ✓ 飞书双向协作 > 飞书追问与团队决策（卡片）  790ms
+   ✓ 飞书双向协作 > 飞书追问与团队决策（协商中断）  318ms
+   ✓ 飞书双向协作 > 实时事件 仅能完成当前话题的作业，保护 HARD、证据和私聊  371ms
+   ✓ 飞书双向协作 > 话题历史 仅能完成当前话题的作业，保护 HARD、证据和私聊  10175ms
 
  Test Files  12 passed (12)
-      Tests  164 passed (164)
-   Start at  18:40:45
-   Duration  20.75s (transform 3.93s, setup 0ms, collect 37.06s, tests 75.61s, environment 6ms, prepare 3.04s)
+      Tests  176 passed (176)
+   Start at  10:56:15
+   Duration  22.99s (transform 3.46s, setup 0ms, collect 34.21s, tests 73.85s, environment 3ms, prepare 3.28s)
 
 
 > @vibe-git/cli@0.20.0 pretest
@@ -136,62 +132,59 @@ $ npm run test
 
  RUN  v3.2.7 C:/Users/86150/orca/workspaces/vibe-git/vnext-dev/vibe-git/apps/cli
 
- ✓ test/config.test.ts (1 test) 25ms
- ✓ test/git-command.test.ts (2 tests) 35ms
- ✓ test/host-data.test.ts (1 test) 74ms
- ✓ test/codex-command.test.ts (3 tests) 60ms
- ✓ test/v30-launch.test.ts (4 tests) 24ms
- ✓ test/startup.test.ts (4 tests) 189ms
- ✓ test/local-stream.test.ts (1 test) 432ms
-   ✓ 事件代理保留续传游标、完整转发大响应并在客户端断开时取消上游  430ms
- ✓ test/preferences.test.ts (2 tests) 483ms
-   ✓ 本机设置接口与 CLI 共享偏好，拒绝未登录、跨站和非法模式  330ms
- ✓ test/task-revision-draft.test.ts (6 tests) 394ms
- ✓ test/agile-ai.test.ts (17 tests) 700ms
- ✓ test/codex-model.test.ts (4 tests) 4184ms
-   ✓ Vibe-Git 本机默认模型 > 独立保存并跨项目读取，继承默认时显示具体模型，拒绝未知模型  852ms
-   ✓ Vibe-Git 本机默认模型 > 审核显式传递模型并输出真实事件，运行中的作业不跟随后续设置变化  1226ms
-   ✓ Vibe-Git 本机默认模型 > App Server 对话共用本机默认，同时保留明确的本次覆盖  605ms
-   ✓ Vibe-Git 本机默认模型 > 受管开发的 CLI 和 App Server 都传递本机默认模型  1499ms
- ✓ test/logging.test.ts (11 tests) 868ms
-   ✓ 后台日志轮转 > Host 的结构化日志使用受限日志流  425ms
- ✓ test/evidence.test.ts (2 tests) 5581ms
-   ✓ 本地只读代码证据 > 分工摘要包含冻结入口、模型和组件引用，不包含实现值  1542ms
-   ✓ 本地只读代码证据 > 大仓库只上传受限摘要，工作树改变后指纹也改变  4036ms
- ✓ test/v30-feishu-cli.test.ts (6 tests) 5129ms
-   ✓ vibe-git feishu setup > 复用 Host，用显式空间和 Lark 域名开始，延迟收到二维码只打开一次  3063ms
-   ✓ vibe-git feishu setup > 本机没有空间时创建默认空间并保存身份，重复运行选择同一空间，--no-open 仍打印链接  2040ms
- ✓ test/local-workspace.test.ts (4 tests) 7110ms
-   ✓ 独立项目工作区 > 在新目录自动建立 main 与初始提交，保留已有源码为未跟踪文件  3208ms
-   ✓ 独立项目工作区 > 选择目录不会初始化 Git，初始化时拒绝嵌套仓库与安装目录  2188ms
-   ✓ 独立项目工作区 > 本机票据页面先绑定目录，再通过独立接口初始化 Git  1049ms
-   ✓ 独立项目工作区 > 同机不同端口的本机面板保留各自的登录会话  663ms
- ✓ test/v30-mcp-guardrails.test.ts (3 tests) 6715ms
-   ✓ 真实 Git + HTTP 内存 Host + stdio JSON-RPC 九工具闭环  6658ms
- ✓ test/projects.test.ts (7 tests) 23139ms
-   ✓ 独立项目连接 > 切换新项目并切回，恢复原身份和 API 配置，返回值不暴露凭据  5152ms
-   ✓ 独立项目连接 > 新项目启动失败时恢复旧服务、身份和配置  2613ms
-   ✓ 独立项目连接 > 运行作业、过期项目标识和非法目录都不会停止旧服务  2707ms
-   ✓ 独立项目连接 > 切换互斥，失败恢复连接后允许再次切换  3041ms
-   ✓ 独立项目连接 > 成员不能通过新目录创建队长房间  1516ms
-   ✓ 独立项目连接 > 迟到的旧项目读取不能把新身份写进旧连接记录  3336ms
-   ✓ 独立项目连接 > 真实 HTTP 与 SQLite 房间切换后内容隔离，切回恢复原计划与节点  4771ms
+ ✓ test/config.test.ts (1 test) 18ms
+ ✓ test/host-data.test.ts (1 test) 60ms
+ ✓ test/codex-command.test.ts (3 tests) 35ms
+ ✓ test/git-command.test.ts (2 tests) 38ms
+ ✓ test/v30-launch.test.ts (4 tests) 18ms
+ ✓ test/startup.test.ts (4 tests) 63ms
+ ✓ test/preferences.test.ts (2 tests) 215ms
+ ✓ test/local-stream.test.ts (1 test) 245ms
+ ✓ test/task-revision-draft.test.ts (6 tests) 199ms
+ ✓ test/agile-ai.test.ts (17 tests) 523ms
+ ✓ test/logging.test.ts (11 tests) 710ms
+   ✓ 后台日志轮转 > Host 的结构化日志使用受限日志流  372ms
+ ✓ test/codex-model.test.ts (4 tests) 3606ms
+   ✓ Vibe-Git 本机默认模型 > 独立保存并跨项目读取，继承默认时显示具体模型，拒绝未知模型  786ms
+   ✓ Vibe-Git 本机默认模型 > 审核显式传递模型并输出真实事件，运行中的作业不跟随后续设置变化  1002ms
+   ✓ Vibe-Git 本机默认模型 > App Server 对话共用本机默认，同时保留明确的本次覆盖  369ms
+   ✓ Vibe-Git 本机默认模型 > 受管开发的 CLI 和 App Server 都传递本机默认模型  1447ms
+ ✓ test/evidence.test.ts (2 tests) 4801ms
+   ✓ 本地只读代码证据 > 分工摘要包含冻结入口、模型和组件引用，不包含实现值  1571ms
+   ✓ 本地只读代码证据 > 大仓库只上传受限摘要，工作树改变后指纹也改变  3228ms
+ ✓ test/v30-feishu-cli.test.ts (6 tests) 5116ms
+   ✓ vibe-git feishu setup > 复用 Host，用显式空间和 Lark 域名开始，延迟收到二维码只打开一次  3053ms
+   ✓ vibe-git feishu setup > 本机没有空间时创建默认空间并保存身份，重复运行选择同一空间，--no-open 仍打印链接  2039ms
+ ✓ test/local-workspace.test.ts (4 tests) 6088ms
+   ✓ 独立项目工作区 > 在新目录自动建立 main 与初始提交，保留已有源码为未跟踪文件  2724ms
+   ✓ 独立项目工作区 > 选择目录不会初始化 Git，初始化时拒绝嵌套仓库与安装目录  1884ms
+   ✓ 独立项目工作区 > 本机票据页面先绑定目录，再通过独立接口初始化 Git  900ms
+   ✓ 独立项目工作区 > 同机不同端口的本机面板保留各自的登录会话  578ms
+ ✓ test/v30-mcp-guardrails.test.ts (3 tests) 5744ms
+   ✓ 真实 Git + HTTP 内存 Host + stdio JSON-RPC 九工具闭环  5690ms
+ ✓ test/projects.test.ts (7 tests) 18455ms
+   ✓ 独立项目连接 > 切换新项目并切回，恢复原身份和 API 配置，返回值不暴露凭据  4669ms
+   ✓ 独立项目连接 > 新项目启动失败时恢复旧服务、身份和配置  1990ms
+   ✓ 独立项目连接 > 运行作业、过期项目标识和非法目录都不会停止旧服务  2070ms
+   ✓ 独立项目连接 > 切换互斥，失败恢复连接后允许再次切换  2248ms
+   ✓ 独立项目连接 > 成员不能通过新目录创建队长房间  1095ms
+   ✓ 独立项目连接 > 迟到的旧项目读取不能把新身份写进旧连接记录  2434ms
+   ✓ 独立项目连接 > 真实 HTTP 与 SQLite 房间切换后内容隔离，切回恢复原计划与节点  3946ms
 
  Test Files  17 passed (17)
       Tests  78 passed (78)
-   Start at  18:41:17
-   Duration  28.72s (transform 6.63s, setup 0ms, collect 31.10s, tests 55.14s, environment 8ms, prepare 6.12s)
+   Start at  10:56:46
+   Duration  22.59s (transform 4.36s, setup 0ms, collect 22.98s, tests 45.93s, environment 6ms, prepare 5.19s)
 
 
  RUN  v3.2.7 C:/Users/86150/orca/workspaces/vibe-git/vnext-dev/vibe-git
 
- ✓ apps/web/test/store.test.ts (6 tests) 25ms
+ ✓ apps/web/test/store.test.ts (6 tests) 17ms
 
  Test Files  1 passed (1)
       Tests  6 passed (6)
-   Start at  18:41:47
-   Duration  1.58s (transform 241ms, setup 0ms, collect 866ms, tests 25ms, environment 0ms, prepare 209ms)
-
+   Start at  10:57:10
+   Duration  1.78s (transform 250ms, setup 0ms, collect 925ms, tests 17ms, environment 0ms, prepare 308ms)
 exit 0
 
 $ npm run build
@@ -241,7 +234,7 @@ dist-agile/assets/ProjectsView-Cg-qrW3D.js                                      
 dist-agile/assets/Workspace-Bm8ji0PH.js                                                 112.49 kB │ gzip:  38.01 kB
 dist-agile/assets/index-BkCrS6Eo.js                                                     334.62 kB │ gzip: 115.46 kB
 dist-agile/assets/FlowStatus.vue_vue_type_script_setup_true_lang-De5pENNZ.js            645.85 kB │ gzip: 201.74 kB
-✓ built in 8.74s
+✓ built in 5.95s
 exit 0
 
 $ npm run e2e:vnext
@@ -254,20 +247,113 @@ PASS 四个独立 Chrome 上下文入组，个人 BYOK 掩码及响应脱敏
 PASS 双仓 Git SHA、PRD 章节、目录/精确/语义检索及自动导出配置
 PASS 四种边界、三种授权、有界协商、跨浏览器 WebSocket 更新；协商期 IM 投递为 0
 PASS 四平台真实 HTTP 卡片、按收件人合并、一次性链接定位及重放拒绝
-  2026-12-10T10:45:28.980Z wecom design markdown ×1
-  2026-12-10T10:45:28.986Z feishu ou_product interactive ×1
-  2026-12-10T10:45:28.991Z dingtalk frontend sampleActionCard ×2
-  2026-12-10T10:45:28.995Z slack UBACKEND blocks ×1
+  2026-12-11T02:58:10.869Z wecom design markdown ×1
+  2026-12-11T02:58:10.873Z feishu ou_product interactive ×1
+  2026-12-11T02:58:10.877Z dingtalk frontend sampleActionCard ×2
+  2026-12-11T02:58:10.881Z slack UBACKEND blocks ×1
 PASS 方案 D 歧义检查、两次反提与微对齐、规范原文、Give/Get、四人签收、ADR 及 Git 导出
-  4 ADR · docs/vibe-git-spec 48b7e2f7d2421fb0480bace45123151029f1b25b
+  4 ADR · docs/vibe-git-spec 0dcac167c10bb86574df2fcf1f71c500dfa8f7f6
 PASS 构建版 MCP：真实 Git 越界阻塞、撤销后校验成功、Host 与 Vue 显示同一证据、后续草案
   README.md → BLOCKED；src/session.ts → AWAITING_VERIFY；node verify.mjs exit 0
 PASS 真实 Runner 连接、自费作业、跨成员领取拒绝、正常退出；上游 DONE 自动解锁并导出 Run 2
-  docs/vibe-git-spec e0ee8fbe5cccc8c15dabc4a07023b0db9d82921f；跨成员领取 HTTP 403
+  docs/vibe-git-spec 6b6111c6cb3e5538753a0261aef9892197ff11ae；跨成员领取 HTTP 403
 PASS 个人待办在未打开议题时仍可一键定位，聊天答复关联原始追问
   Fake LLM HTTP 16 chat/completions + 5 responses
+PASS 扫码后主动私聊三问，问候与菜单零建题、需求暂存、按钮原位高亮；访谈占位 POST 后按同一消息 ID PATCH，个人 AI 追问再原位更新
+  本机飞书夹具收到等待卡：确认建题 7 ms，后续私聊 4 ms
 PASS 真实 SDK registerApp、浏览器 SVG 独立解码、零外部请求、扫码自动绑定、WebSocket 通知、长连接与两个分页群
 PASS 构建版 vibe-git feishu setup --no-open 复用 Host，以当前管理员身份扫码完成并正常退出
 PASS 折叠手动三步接入、HTTP 回调复制、凭证复用、私聊两轮访谈、冻结与外部 Agent 话题回帖
 PASS Chrome 158.0.8127.108：11 张 1440×900 截图，console.error / pageerror / HTTP 5xx 均为 0
 exit 0
+
+附加验证 — PostgreSQL 存储及 Host 重启恢复
+临时目录位于项目之外，npm 包仅用于本次验证。以下脚本可保存到该临时目录的 check.mjs，在 vibe-git/ 下执行。
+
+$ npm install --prefix <临时目录> --no-save --no-package-lock --ignore-scripts --legacy-peer-deps --prefer-offline --no-audit --no-fund @electric-sql/pglite@0.6.3 @electric-sql/pglite-socket@0.3.3
+
+$ node <临时目录>/check.mjs
+PASS PostgreSQL 19.0（PGlite，Host pg 驱动走本机 TCP）：重启后恢复暂存需求和角色，零建题直到确认，个人资料与访谈已保存，等待卡 POST 后同一消息 PATCH。
+exit 0
+
+check.mjs
+import assert from 'node:assert/strict';
+import { fork } from 'node:child_process';
+import { once } from 'node:events';
+import { createServer } from 'node:net';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { resolve, join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+if (process.argv[2] === 'server') {
+  const { PGlite } = await import('@electric-sql/pglite');
+  const { PGLiteSocketServer } = await import('@electric-sql/pglite-socket');
+  const db = await PGlite.create();
+  const socket = new PGLiteSocketServer({ db, host: '127.0.0.1', port: Number(process.argv[3]) });
+  await socket.start();
+  process.send((await db.query('SHOW server_version')).rows[0].server_version);
+  process.on('disconnect', async () => { await socket.stop(); await db.close(); });
+} else {
+  const load = p => import(pathToFileURL(resolve(p)).href);
+  const probe = createServer();
+  await new Promise(r => probe.listen(0, '127.0.0.1', r));
+  const port = probe.address().port;
+  await new Promise(r => probe.close(r));
+  const server = fork(fileURLToPath(import.meta.url), ['server', String(port)], { windowsHide: true });
+  let app, fake;
+  try {
+    const [version] = await once(server, 'message');
+    process.env.VIBE_GIT_DB_DRIVER = 'postgres';
+    process.env.VIBE_GIT_PG_URL = 'postgres://postgres:postgres@127.0.0.1:' + port + '/postgres';
+    const { buildApp } = await load('apps/host/dist/app.js');
+    fake = await (await load('scripts/vnext-e2e-fixtures.mjs')).fakeFeishu();
+    let receiver;
+    const startHost = () => buildApp({dataDir: import.meta.dirname, dbPath: join(import.meta.dirname, 'host.db'), backupDatabase:false,
+      v30FeishuWsFactory(opts) { receiver = opts.receive; return { start: async () => {}, close() {} }; }});
+    app = await startHost();
+    const profile = {displayName:'测试成员',roles:['pm'],ownedModuleIds:[],kind:'stakeholder',defaultDelegationMode:'tiered'};
+    const made = await app.inject({method:'POST',url:'/api/v30/spaces',payload:{name:'PostgreSQL 复核',profile}});
+    assert.equal(made.statusCode,200,made.body);
+    const { space, member } = made.json();
+    const cookie = made.headers['set-cookie'].toString().split(';')[0], base = '/api/v30/spaces/' + space.id;
+    const req = async (method, path, payload) => {
+      const r = await app.inject({method,url:base+path,headers:{cookie},...(payload ? {payload} : {})});
+      assert.equal(r.statusCode,200,r.body);
+      return r.json();
+    };
+    const appId = 'cli_fe15800000000001', open = 'ou_pg';
+    const inbound = (event_type,event) => receiver({header:{event_type,event_id:randomUUID(),app_id:appId},event});
+    const dm = text => inbound('im.message.receive_v1',{sender:{sender_type:'user',sender_id:{open_id:open}},
+      message:{message_id:randomUUID(),chat_type:'p2p',message_type:'text',content:JSON.stringify({text})}});
+    const click = value => inbound('card.action.trigger',{operator:{open_id:open},action:{value}});
+    const buttons = card => card.content.elements.flatMap(e=>e.actions??[]);
+    await req('PUT','/feishu/config',{appId,appSecret:fake.secret,apiBaseUrl:fake.origin});
+    await req('POST','/feishu/connect');
+    await dm((await req('POST','/feishu/link')).command);
+    const welcome = fake.messages.find(m => m.recipient === open);
+    assert.equal(welcome.content.header.title.content,'开始协作前，先点选 3 个问题');
+    await dm('菜单');
+    await dm('核对账单字段');
+    await click(buttons(welcome).find(b=>b.value.role==='backend').value);
+    const confirm = buttons(welcome).find(b=>b.value.action==='onboard_confirm').value;
+    assert.equal((await req('GET','')).runs.length,0);
+    await app.close();
+    app = await startHost();
+    await req('POST','/feishu/connect');
+    await click(confirm);
+    const spaceState = await req('GET','');
+    assert.equal(spaceState.member.kind,'code');
+    assert.deepEqual(spaceState.member.roles,['backend']);
+    assert.deepEqual(spaceState.runs.map(r=>r.title),['核对账单字段']);
+    const run=spaceState.runs[0], detail=await req('GET','/runs/'+run.id);
+    assert.equal(detail.context.exchanges[0].mode,'fast');
+    const grill=fake.messages.find(m=>m.content.header?.title.content==='整理我的想法 · 核对账单字段');
+    assert.deepEqual(grill.updates.map(u=>[u.method,u.content.header.title.content]),
+      [['POST','正在思考 · 核对账单字段'],['PATCH','整理我的想法 · 核对账单字段']]);
+    assert.equal(fake.messages.filter(m=>m.recipient===open).length,2);
+    console.log('PASS PostgreSQL '+version+'（PGlite，Host pg 驱动走本机 TCP）：重启后恢复暂存需求和角色，零建题直到确认，个人资料与访谈已保存，等待卡 POST 后同一消息 PATCH。');
+  } finally {
+    if (app) await app.close();
+    if (fake) await fake.close();
+    server.disconnect();
+  }
+}

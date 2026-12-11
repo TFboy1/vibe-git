@@ -103,6 +103,8 @@ export class FeishuRegisterManager {
       entry.connecting = true;
       const config = await this.bridge.connect(spaceId, ({ chats }) => { state.chats = chats; });
       if (controller.signal.aborted) return;
+      if (open) await this.bridge.workflow.welcome(config, repo.get("members", spaceId, member.id));
+      if (controller.signal.aborted) return;
       Object.assign(state, { connected: true, botName: config.botName, botOpenId: config.botOpenId });
       repo.event(spaceId, null, "feishu.connected", sessionId);
       this.finish(entry, "completed");
