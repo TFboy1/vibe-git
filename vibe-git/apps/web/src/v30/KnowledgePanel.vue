@@ -145,7 +145,7 @@ async function search() {
         <div class="vn-actions">
           <button :disabled="s.busy" @click="s.act(() => sync(m.repoId))">同步</button
           ><button @click="edit(m)">编辑</button
-          ><button :disabled="s.busy" @click="s.act(() => remove(m.repoId))">删除</button>
+          ><button class="vn-danger" :disabled="s.busy" @click="s.act(() => remove(m.repoId))">删除</button>
         </div>
       </article>
       <details ref="repoForm"><summary>{{ editing ? "编辑仓库" : "添加代码仓库" }}</summary>
@@ -185,7 +185,7 @@ async function search() {
           <label>Webhook 签名密钥<input type="password" autocomplete="new-password" v-model="form.hook" /></label>
         </details>
         <button :disabled="s.busy">{{ editing ? "保存配置" : "添加并同步" }}</button>
-        <button v-if="editing" type="button" @click="edit()">取消编辑</button>
+        <button v-if="editing" type="button" class="vn-danger" @click="edit()">取消编辑</button>
       </form></details>
     </section>
     <section class="vn-panel">

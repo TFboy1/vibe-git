@@ -140,7 +140,7 @@ async function activate() {
             <button @click="copyCode"><Icon name="copy" :size="15" />复制</button><small role="status">{{ copyMessage }}</small></div>
           <div class="ai-actions">
             <a v-if="state.verificationUrl" class="ai-authorize" :href="state.verificationUrl" target="_blank" rel="noopener noreferrer">打开 OpenAI 授权页 ↗</a>
-            <button :disabled="checking" @click="refresh('cancel')">取消登录</button>
+            <button class="vn-danger" :disabled="checking" @click="refresh('cancel')">取消登录</button>
           </div>
         </template>
       </template>
@@ -158,14 +158,14 @@ async function activate() {
 .vn-connect h3 { padding: 16px 20px 0; }
 .ai-modes { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px; border-bottom: 1px solid var(--vn-line); }
 .ai-modes button { flex: 1 1 auto; padding: 10px; border-color: transparent; }
-.ai-modes button[aria-pressed="true"] { background: var(--vn-tint); color: var(--vn-green); border-color: #b9d4c2; }
+.ai-modes button[aria-pressed="true"] { background: var(--vn-tint); color: var(--vn-green); border-color: var(--vn-mint-line); }
 .ai-body { padding: clamp(16px, 3vw, 28px); }
 .ai-key-fields { border: 0; padding: 0; margin: 0; min-width: 0; }
 .ai-key-fields .ai-actions { margin-top: 14px; }
 .ai-key-fields .ai-actions .primary { margin: 0; }
 .ai-diagnostic { margin: 12px 0 0; }
 .ai-diagnostic.success { color: var(--vn-green); }
-.ai-diagnostic.failure { color: #a3392c; }
+.ai-diagnostic.failure { color: var(--vn-danger); }
 .ai-body label { margin: 18px 0 12px; }
 .ai-status, .ai-actions, .ai-code { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .ai-status { font-weight: 650; }
@@ -173,5 +173,5 @@ async function activate() {
 .ai-code { margin: 18px 0; }
 .ai-code code { font-size: 27px; font-weight: 700; letter-spacing: .08em; user-select: all; }
 .ai-body .primary, .ai-authorize { min-height: 42px; margin-top: 14px; padding: 9px 18px; }
-.ai-authorize { margin: 0; border-radius: 8px; background: var(--vn-green); color: white; font-weight: 600; text-decoration: none; }
+.ai-authorize { margin: 0; border-radius: 9px; font-weight: 600; text-decoration: none; }
 </style>

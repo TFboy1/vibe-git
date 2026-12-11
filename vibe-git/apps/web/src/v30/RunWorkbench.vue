@@ -128,7 +128,7 @@ watch(
 <template>
   <div class="vn-run">
     <header class="vn-topic-head">
-      <div class="vn-eyebrow"><i class="vn-dot"></i>{{ statuses[run.status] }}</div>
+      <div class="vn-eyebrow"><i class="vn-dot" :class="run.status.toLowerCase()"></i>{{ statuses[run.status] }}</div>
       <div class="vn-head"><h2>{{ run.title }}</h2><RunMenu :run="run" :trees="d.trees" /></div>
       <a v-if="s.detail?.feishuThread" class="vn-connected" target="_blank" rel="noopener noreferrer"
         :href="'https://applink.feishu.cn/client/chat/open?openChatId='+encodeURIComponent(s.detail.feishuThread.chatId)+'&messageId='+encodeURIComponent(s.detail.feishuThread.rootMessageId)">飞书话题同步中 ↗</a>
@@ -177,15 +177,15 @@ watch(
                 <small>{{ me.displayName }}</small
                 >{{ x.input }}
               </div>
-              <div class="vn-bubble agent">
+              <div class="vn-bubble agent" :class="{ 'vn-frontier-round': x.questions?.length }">
                 <small>协作助手 · 第 {{ i + 1 }} 轮</small>
                 <template v-if="x.questions?.length">
                   <section v-for="q in x.questions" :key="q.id" class="vn-frontier-question">
-                    <h3>{{ q.id }} · {{ q.title }}</h3>
+                    <h3><span class="vn-question-id">{{ q.id }}</span> · {{ q.title }}</h3>
                     <p>{{ q.body }}</p>
                     <div v-if="q.options?.length" class="vn-tags" :aria-label="q.id + ' 可选答案'" role="group">
                       <template v-for="option in q.options" :key="option">
-                        <button v-if="x === last && !x.frontierEmpty" type="button" :disabled="s.busy"
+                        <button v-if="x === last && !x.frontierEmpty" type="button" :disabled="s.busy" :class="{ 'vn-recommended-option': option === q.recommendedAnswer }"
                           @click="s.act(() => send(q.id + '（' + q.title + '）= ' + option))">{{ option }}</button>
                         <span v-else>{{ option }}</span>
                       </template>
@@ -194,10 +194,10 @@ watch(
                   </section>
                 </template>
                 <template v-else>{{ x.question }}</template>
-                <p v-if="x.pendingBranches?.length" class="vn-pending-branches">待展开分支：{{ x.pendingBranches.join("、") }}</p>
+                <p v-if="x.pendingBranches?.length" class="vn-pending-branches">待展开分支：<span v-for="branch in x.pendingBranches" :key="branch">{{ branch }}</span></p>
               </div>
             </template>
-            <button v-if="last && !last.frontierEmpty" type="button" class="primary" :disabled="s.busy"
+            <button v-if="last && !last.frontierEmpty" type="button" class="primary vn-accept-round" :disabled="s.busy"
               @click="s.act(() => send(last!.acceptanceText ?? '按本轮推荐继续，请展开下一轮前沿问题。'))">
               全部接受推荐，进入下一轮 →
             </button>
@@ -261,7 +261,7 @@ watch(
                     </label>
                     <small v-if="invalidAnchors.has(n)" role="alert">请输入有效的 JSON 数组。</small>
                   </details>
-                  <button type="button" @click="remove(n, i)">移除此条</button>
+                  <button type="button" class="vn-danger" @click="remove(n, i)">移除此条</button>
                 </details>
               </div>
               <details>
@@ -383,7 +383,7 @@ watch(
           <template v-for="(x, i) in d.context.exchanges" :key="i"
             ><p class="vn-bubble user">{{ x.input }}</p>
             <div class="vn-bubble agent"><MarkdownView :text="x.question" />
-              <p v-if="x.pendingBranches?.length" class="vn-pending-branches">待展开分支：{{ x.pendingBranches.join("、") }}</p>
+              <p v-if="x.pendingBranches?.length" class="vn-pending-branches">待展开分支：<span v-for="branch in x.pendingBranches" :key="branch">{{ branch }}</span></p>
             </div></template
           >
         </details>

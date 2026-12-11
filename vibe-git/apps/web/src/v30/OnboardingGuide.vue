@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import Icon from "../components/Icon.vue";
+import BrandLogo from "./BrandLogo.vue";
 import FeishuWizard from "./FeishuWizard.vue";
 import { useVNext } from "./store";
 import { starterPrompts } from "./labels";
@@ -46,9 +47,9 @@ async function copyCli() {
       <button @click="emit('path', '')">暂时跳过 <Icon name="close" :size="14" /></button>
     </header>
     <section v-if="path === 'choice'" class="vn-guide-choice">
-      <div class="vn-guide-intro">
-        <h1>你想在哪里和团队协作？</h1>
-        <p>选一个熟悉的入口，三步开始第一个议题。</p>
+      <div class="vn-guide-intro vn-brand-intro">
+        <div><h1>你想在哪里和团队协作？</h1><p>选一个熟悉的入口，三步开始第一个议题。</p></div>
+        <BrandLogo variant="stage" />
       </div>
       <div class="vn-paths">
         <button class="vn-path feishu" @click="emit('path', 'feishu')">
@@ -74,7 +75,7 @@ async function copyCli() {
       ><template #enroll><slot name="enroll" /></template
     ></FeishuWizard>
     <section v-else>
-      <div class="vn-guide-intro"><h1>不用飞书，三步开始协作</h1></div>
+      <div class="vn-guide-intro vn-brand-intro"><h1>不用飞书，三步开始协作</h1><BrandLogo variant="stage" /></div>
       <nav class="vn-guide-steps" aria-label="网页引导步骤">
         <button
           v-for="(title, i) in steps"

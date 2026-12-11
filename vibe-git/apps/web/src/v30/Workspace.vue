@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import type { v30 as V } from "@vibe-git/protocol";
 import Icon from "../components/Icon.vue";
+import BrandLogo from "./BrandLogo.vue";
 import { useVNext } from "./store";
 import { backends, kinds, modes, cardNeedsMe, roles, shortSha, statuses, anchorLabel } from "./labels";
 import AiSetupPage from "./AiSetupPage.vue";
@@ -277,16 +278,17 @@ const topics = computed(() => {
         })
       "
     >
-      <h1>打开我的待办</h1>
+      <div class="vn-brand-intro"><h1>打开我的待办</h1><BrandLogo variant="stage" /></div>
       <label>本人空间 API 凭证<input required type="password" autocomplete="off" v-model="credential" /></label
       ><button class="primary">打开待办</button>
     </form>
     <OnboardingGuide v-else-if="guide || setup || !s.data" :path="guide" :connected="connected" :copied="copied" :invitation="invitation"
       @path="guidePath" @connect="openAi" @invite="s.act(copyInvite)" @start="text=>{guidePath('');s.act(()=>start(text))}">
       <template #enroll><form class="vn-panel vn-enroll" @submit.prevent="s.act(enroll)">
-      <div class="vn-mark"><Icon name="people" :size="24" /></div>
-      <h1>{{ joining ? "加入协作空间" : "创建协作空间" }}</h1>
-      <p>和队友在同一个空间里，把需求聊清楚。</p>
+      <div class="vn-brand-intro">
+        <div><h1>{{ joining ? "加入协作空间" : "创建协作空间" }}</h1><p>和队友在同一个空间里，把需求聊清楚。</p></div>
+        <BrandLogo v-if="!guide" variant="stage" />
+      </div>
       <div v-if="!fromInvite" class="vn-segment">
         <button type="button" :aria-pressed="!joining" @click="joining = false">创建新空间</button
         ><button type="button" :aria-pressed="joining" @click="joining = true">用邀请链接加入</button>
@@ -320,7 +322,11 @@ const topics = computed(() => {
       <component :is="narrow ? 'dialog' : 'aside'" ref="sidebar" id="vn-sidebar" class="vn-sidebar" aria-label="议题与成员"
         @close="sidebarOpen = false" @click="$event.target === sidebar && closeSidebar()">
         <div class="vn-sidebar-body">
-        <button v-if="narrow" class="vn-sidebar-close" aria-label="关闭议题与成员" @click="closeSidebar"><Icon name="close" /></button>
+        <header class="vn-sidebar-brand">
+          <RouterLink to="/vnext" aria-label="Vibe-Git 首页"><BrandLogo variant="lockup" /></RouterLink>
+          <i class="vn-brand-dot" aria-hidden="true"></i>
+          <button v-if="narrow" class="vn-sidebar-close" aria-label="关闭议题与成员" @click="closeSidebar"><Icon name="close" /></button>
+        </header>
         <div class="vn-space">
           <span class="vn-space-icon"><Icon name="room" /></span
           ><select
@@ -333,7 +339,7 @@ const topics = computed(() => {
             <Icon name="plus" :size="15" />
           </button>
         </div>
-        <button class="vn-new" :disabled="s.busy" @click="s.act(() => pickRun(''))"><Icon name="plus" />新议题</button>
+        <button class="vn-new primary" :disabled="s.busy" @click="s.act(() => pickRun(''))"><Icon name="plus" />新议题</button>
         <nav class="vn-topics" aria-label="协作议题">
           <h2>协作议题</h2>
           <p v-if="!s.data.runs.length" class="vn-muted">还没有议题</p>
@@ -468,13 +474,15 @@ const topics = computed(() => {
         <div v-else-if="!s.runId || s.pendingChat" class="vn-new-chat">
           <AssistantPanel v-if="s.assistantOpen" />
           <template v-else-if="!s.pendingChat">
-          <div class="vn-chat-label"><Icon name="agent" :size="17" /> 协作助手</div>
+          <div class="vn-chat-label"><BrandLogo /> 协作助手</div>
           <div class="vn-welcome">
-            <div class="vn-mark"><Icon name="agent" :size="32" /></div>
+            <BrandLogo variant="stage" />
             <h1>想和团队对齐什么？</h1>
             <p>发一句话开启议题。我会整理你的要求，再和队友的助手核对。</p>
+            <div class="vn-starters">
+              <button v-for="prompt in starterPrompts" :disabled="!connected || s.busy" @click="s.act(()=>start(prompt))">{{prompt}}<Icon name="arrow" :size="16" /></button>
+            </div>
           </div>
-          <div class="vn-starters"><button v-for="prompt in starterPrompts" :disabled="!connected || s.busy" @click="s.act(()=>start(prompt))">{{prompt}}</button></div>
           </template>
           <ChatComposer
             :send="start"
@@ -513,8 +521,8 @@ const topics = computed(() => {
                   {{ backends[m.computeBackend.primary.kind] }}
                 </p>
                 <div v-if="s.data.canEditRoles" class="vn-actions">
-                  <button v-if="m.imHandles?.feishu" :disabled="s.busy" @click="manageMember(m.id, true)">解绑成员飞书</button>
-                  <button :disabled="s.busy" @click="manageMember(m.id, false)">移出成员</button>
+                  <button v-if="m.imHandles?.feishu" class="vn-danger" :disabled="s.busy" @click="manageMember(m.id, true)">解绑成员飞书</button>
+                  <button class="vn-danger" :disabled="s.busy" @click="manageMember(m.id, false)">移出成员</button>
                 </div>
               </article>
             </details>

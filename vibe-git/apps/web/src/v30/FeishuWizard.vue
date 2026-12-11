@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { v30 as V } from "@vibe-git/protocol";
 import Icon from "../components/Icon.vue";
+import BrandLogo from "./BrandLogo.vue";
 import { useVNext } from "./store";
 const emit = defineEmits<{ finish: []; connect: [] }>();
 defineProps<{ aiReady: boolean }>();
@@ -43,6 +44,8 @@ async function releaseBot() {
 }
 const canManage = computed(() => !s.data || s.data.canManageFeishu);
 const session = ref<V.FeishuRegisterSession>();
+// The generated SVG viewBox counts QR modules, including its quiet zone.
+const qrGrid = computed(() => Number(session.value?.qrSvg?.match(/\bviewBox="0 0 (\d+) \d+"/)?.[1]) || 1);
 const domain = ref<V.FeishuRegisterSession["domain"]>("feishu");
 const pending = computed(() => !!session.value && ["starting", "awaiting_scan", "polling", "slow_down"].includes(session.value.status));
 const clock = ref(Date.now());
@@ -192,10 +195,15 @@ async function saveGroup() {
   <section>
     <template v-if="config?.status === 'connected' && !pending">
       <div class="vn-guide-body fs-connected">
-        <div class="fs-success"><Icon name="check" :size="26" /></div>
-        <h1 role="status">已连接 · {{ config.botName }}</h1>
-        <p>完成！现在直接在飞书里给机器人发句话就能开始协作。</p>
-        <p v-if="session?.boundOpenId || s.data?.member.imHandles?.feishu" class="fs-bound"><Icon name="link" :size="16" />已自动绑定你的飞书账号</p>
+        <div class="vn-brand-intro">
+          <div>
+            <div class="fs-success"><Icon name="check" :size="26" /></div>
+            <h1 role="status">已连接 · {{ config.botName }}</h1>
+            <p>完成！现在直接在飞书里给机器人发句话就能开始协作。</p>
+            <p v-if="session?.boundOpenId || s.data?.member.imHandles?.feishu" class="fs-bound"><Icon name="link" :size="16" />已自动绑定你的飞书账号</p>
+          </div>
+          <BrandLogo variant="stage" />
+        </div>
         <footer><button class="primary" @click="aiReady ? emit('finish') : emit('connect')">{{ aiReady ? '进入工作区 →' : '下一步：连接 AI 助手 →' }}</button></footer>
       </div>
       <details class="fs-details fs-relay">
@@ -221,15 +229,18 @@ async function saveGroup() {
       </details>
     </template>
     <template v-else-if="canManage">
-      <div class="vn-guide-intro">
-        <p class="fs-method">扫码一键接入（推荐，30 秒搞定）</p>
-        <h1>手机飞书扫一扫，自动创建并接入</h1>
-        <p>自动开启机器人、预填全部所需权限与事件，扫码确认后自动连接长连接，无需手动复制 App ID / Secret。</p>
+      <div class="vn-guide-intro vn-brand-intro">
+        <div>
+          <p class="fs-method">扫码一键接入（推荐，30 秒搞定）</p>
+          <h1>手机飞书扫一扫，自动创建并接入</h1>
+          <p>自动开启机器人、预填全部所需权限与事件，扫码确认后自动连接长连接，无需手动复制 App ID / Secret。</p>
+        </div>
+        <BrandLogo variant="stage" />
       </div>
       <div class="vn-guide-body">
         <template v-if="pending && session">
           <div class="fs-scan">
-            <div v-if="session.qrSvg" class="fs-qr" role="img" aria-label="飞书扫码授权二维码" v-html="session.qrSvg"></div>
+            <div v-if="session.qrSvg" class="fs-qr" role="img" aria-label="飞书扫码授权二维码" :style="{ '--fs-qr-grid': qrGrid + 'px' }" v-html="session.qrSvg"></div>
             <div>
               <h2 role="status">{{ session.url ? '等待飞书扫码确认…' : session.status === 'starting' ? '正在获取授权码…' : '正在连接机器人…' }}</h2>
               <p v-if="session.url && session.expiresAt">二维码将在 <strong class="fs-countdown">{{ remaining }}</strong> 后过期</p>
@@ -238,7 +249,7 @@ async function saveGroup() {
                 在浏览器中打开确认页 <Icon name="external" :size="16" />
               </a>
               <div class="fs-actions">
-                <button :disabled="busy" @click="action(async () => accept(await api('register/' + session!.sessionId + '/cancel', 'POST')))">取消</button>
+                <button class="vn-danger" :disabled="busy" @click="action(async () => accept(await api('register/' + session!.sessionId + '/cancel', 'POST')))">取消</button>
                 <button :disabled="busy" @click="action(register)">重新生成</button>
               </div>
             </div>
@@ -358,6 +369,7 @@ async function saveGroup() {
             <button class="primary" :disabled="busy">{{ busy ? "正在处理…" : "测试连接并启用" }}</button>
             <button
               v-if="config?.enabled"
+              class="vn-danger"
               type="button"
               :disabled="busy"
               @click="
@@ -378,21 +390,25 @@ async function saveGroup() {
     </details>
     <p v-if="feedback" role="status">{{ feedback }}</p>
     <p v-if="error" class="vn-error" role="alert">{{ error }}</p>
-    <button v-if="canManage && config?.appId" :disabled="busy" @click="action(releaseBot)">解绑并释放机器人</button>
+    <button v-if="canManage && config?.appId" class="vn-danger" :disabled="busy" @click="action(releaseBot)">解绑并释放机器人</button>
   </section>
 </template>
 <style scoped>
 .vn-guide-intro .fs-method { color: var(--vn-green); font-weight: 650; }
 .fs-domain { max-width: 210px; margin-bottom: 18px; }
 .fs-scan { display: flex; align-items: center; gap: clamp(16px, 4vw, 42px); flex-wrap: wrap; }
-.fs-qr { width: min(320px, 100%); padding: 5px; border: 1px solid var(--vn-line); border-radius: 10px; background: white; }
+.fs-qr {
+  flex: none; max-width: 100%; width: min(332px, 100%);
+  width: calc(24px + round(down, min(100% - 24px, 308px), var(--fs-qr-grid)));
+  padding: 12px; border-radius: 14px; background: #ffffff;
+}
 .fs-qr :deep(svg) { display: block; width: 100%; height: auto; }
 .fs-countdown { font-variant-numeric: tabular-nums; }
 .fs-open, .fs-bound { display: inline-flex; gap: 6px; align-items: center; color: var(--vn-green); }
 .fs-open { padding: 7px 0; text-underline-offset: 3px; }
 .fs-actions { display: flex; gap: 8px; margin-top: 14px; }
-.fs-connected { margin-top: 30px; background: #f0f7f2; border-color: #b5d1bf; }
-.fs-success { display: grid; place-items: center; width: 46px; height: 46px; margin-bottom: 12px; border-radius: 50%; background: #d6eadc; color: #205a3e; }
+.fs-connected { margin-top: 30px; border-color: var(--vn-mint-line); }
+.fs-success { display: grid; place-items: center; width: 46px; height: 46px; margin-bottom: 12px; border-radius: 50%; background: var(--vn-tint); color: var(--vn-green); }
 .fs-relay { border-bottom: 1px solid var(--vn-line); padding-bottom: 12px; }
 .fs-relay select { display: block; width: min(100%, 520px); margin-bottom: 12px; }
 .fs-details { margin-top: 18px; }

@@ -109,7 +109,7 @@ const activeJobs = computed(() =>
     <h3>执行任务</h3>
     <article v-for="t in d.tasks" :key="t.id" :id="'vn-task-' + t.id">
       <strong>{{ t.title }}</strong> · {{ s.name(t.assigneeMemberId) }} ·
-      <span class="vn-badge" :class="{ warning: t.status === 'BLOCKED', success: t.status === 'DONE' }">{{
+      <span class="vn-badge" :class="{ warning: t.status === 'BLOCKED' || t.status === 'AWAITING_VERIFY', success: t.status === 'DONE' }">{{
         tasks[t.status]
       }}</span>
       <p>负责路径 · {{ t.ownedPaths.join("、") || "无" }}</p>

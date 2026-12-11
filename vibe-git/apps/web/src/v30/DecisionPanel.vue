@@ -39,7 +39,7 @@ function action(action: string, text?: string) {
 <template>
   <section class="vn-panel vn-decision">
     <div class="vn-eyebrow">
-      {{ roles[card.domain] }}决策 <span class="vn-badge">{{ cardStatuses[card.status] }}</span>
+      {{ roles[card.domain] }}决策 <span class="vn-badge" :class="{ success: card.status === 'RESOLVED', warning: ['OPEN', 'AWAITING_COSIGN', 'MICRO_SYNC_RECOMMENDED'].includes(card.status) }">{{ cardStatuses[card.status] }}</span>
     </div>
     <h3>{{ card.title === card.clauseId ? "这项分歧，采用哪个方案？" : card.title }}</h3>
     <p class="vn-verbatim">{{ summary }}</p>
@@ -92,7 +92,7 @@ function action(action: string, text?: string) {
       </button>
       <div v-if="card.status === 'AWAITING_COSIGN'" class="vn-actions">
         <button class="primary" :disabled="s.busy" @click="action('agree')">同意并共签</button>
-        <button :disabled="s.busy || !rationale.trim()" @click="action('bounce')">驳回并说明理由</button>
+        <button class="vn-danger" :disabled="s.busy || !rationale.trim()" @click="action('bounce')">驳回并说明理由</button>
       </div>
     </template>
     <details
@@ -125,7 +125,7 @@ function action(action: string, text?: string) {
         <button v-if="card.customOptionD?.checkStatus === 'clear'" class="primary" @click="action('confirm_d')">
           确认方案 D 并通知影响方
         </button>
-        <button @click="action('withdraw_d')">撤回方案 D</button>
+        <button class="vn-danger" @click="action('withdraw_d')">撤回方案 D</button>
       </div>
     </details>
     <div v-if="brief" class="vn-note">

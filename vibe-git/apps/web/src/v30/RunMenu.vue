@@ -41,7 +41,7 @@ async function save() {
       <template v-if="!panel">
         <button @click="openPanel('title')">修改标题</button>
         <button v-if="run.status === 'GRILLING'" @click="openPanel('people')">增减参与人</button>
-        <button @click="openPanel('cancel')">取消此议题</button>
+        <button class="vn-danger" @click="openPanel('cancel')">取消此议题</button>
       </template>
       <form v-else @submit.prevent="save">
         <label v-if="panel === 'title'">议题标题<input v-model.trim="title" required /></label>
@@ -52,7 +52,7 @@ async function save() {
         </fieldset>
         <p v-else>确认取消「{{ run.title }}」？取消后可在历史议题中查看。</p>
         <div class="vn-actions"><button type="button" @click="openPanel(undefined)">返回</button>
-          <button class="primary" :disabled="saving">{{ panel === 'cancel' ? '确认取消议题' : '保存' }}</button></div>
+          <button class="primary" :class="{ 'vn-danger': panel === 'cancel' }" :disabled="saving">{{ panel === 'cancel' ? '确认取消议题' : '保存' }}</button></div>
       </form>
       <p v-if="note" role="status">{{ note }}</p>
     </div>

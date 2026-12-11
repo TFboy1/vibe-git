@@ -161,7 +161,8 @@ const percent = (v: number) => (v * 100).toFixed(1) + "%";
       <h2>私聊投递</h2>
       <p>{{ data.report.closure.suppressedMessages }} 条协商过程消息已静默处理。</p>
       <article v-for="d in data.deliveries" :key="d.id">
-        {{ s.name(d.memberId) }} · {{ platforms[d.platform] }} · {{ d.items.length }} 项 · <span class="vn-badge">{{ deliveries[d.status] }}</span>
+        {{ s.name(d.memberId) }} · {{ platforms[d.platform] }} · {{ d.items.length }} 项 ·
+        <span class="vn-badge" :class="{ success: d.status === 'sent', warning: d.status === 'unconfirmed', failure: d.status === 'failed' }">{{ deliveries[d.status] }}</span>
         <small>{{ runName(d.runId) }} · {{ formatTime(d.createdAt) }}</small>
         <details>
           <summary>待办摘要</summary>

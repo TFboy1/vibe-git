@@ -36,7 +36,7 @@ async function save(reply: V.AssistantReply, event: Event) {
         <small v-if="r.sections">/status 团队进度　 /invite 邀请队友　 /config 设置请求</small>
         <div v-if="r.pendingAction" class="vn-actions">
           <button class="primary" :disabled="s.busy" @click="s.act(() => s.assistantAction(r, true))">确认执行</button>
-          <button :disabled="s.busy" @click="s.act(() => s.assistantAction(r, false))">取消</button>
+          <button class="vn-danger" :disabled="s.busy" @click="s.act(() => s.assistantAction(r, false))">取消</button>
         </div>
         <template v-if="r.inviteUrl">
           <button :disabled="s.busy" @click="s.act(() => copy(r.inviteUrl!))">{{ copied === r.inviteUrl ? '邀请链接已复制' : '复制邀请链接' }}</button>
