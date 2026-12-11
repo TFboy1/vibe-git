@@ -61,7 +61,7 @@ const settingsSections = {
 } as const;
 const connected = computed(() => {
   const primary = s.data?.member.computeBackend.primary;
-  return primary?.kind === "codex_local" || (primary?.kind === "orca_orchestration" && !!primary.orcaAgentId) ||
+  return s.sharedCompute || primary?.kind === "codex_local" || (primary?.kind === "orca_orchestration" && !!primary.orcaAgentId) ||
     (primary?.kind === "api_key" && !!primary.credentialVaultRef);
 });
 const skipKey = computed(() => s.data ? "vn-ai-skip:" + s.data.space.id + ":" + s.data.member.id : "");
