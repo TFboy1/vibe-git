@@ -36,6 +36,8 @@ export const configInput = T.Partial(
     encryptKey: T.String(),
     agentRelayEnabled: T.Boolean(),
     agentRelayChatId: T.String(),
+    reportChatEnabled: T.Boolean(),
+    reportChatId: T.String({ pattern: "^oc_[A-Za-z0-9_-]+$" }),
     allowExternalAgentReplies: T.Boolean()
   }),
   { additionalProperties: false }
@@ -54,12 +56,16 @@ const watched = new Set([
   "ASK_HUMAN",
   "spec.published",
   "member.signed",
-  "run.frozen"
+  "run.frozen", "negotiation.failed", "run.dependency_blocked", "run.overlap_blocked",
+  "LOCAL_RUNNER_OFFLINE", "dispatch.TIMED_OUT_ESCALATED", "FATAL_BLOCKER", "task.blocker", "run.closed", "run.completed"
 ]);
 type Work =
   | { type: "out"; kind: string; runId: string; entity: string; notice?: V.SpaceNotice }
   | { type: "in"; kind: string; event: EventBody };
 const accepted = { toast: { type: "info", content: "正在处理，结果将更新到卡片" } };
+const localActions = new Set(["onboard_role", "onboard_goal", "onboard_delegation", "onboard_open", "onboard_list", "onboard_resume",
+  "onboard_confirm", "tier", "preset", "agree", "bounce", "confirm_d", "withdraw_d", "micro_sync", "sign", "freeze", "grill_freeze",
+  "assistant_confirm", "assistant_cancel"]);
 export class FeishuBridge {
   readonly workflow: FeishuWorkflow;
   readonly registration: FeishuRegisterManager;
@@ -135,6 +141,8 @@ export class FeishuBridge {
       throw badRequest("更改应用或服务地址时，请重新输入 App Secret");
     if (input.appId && this.configs().some((x) => x.spaceId !== space && x.appId === input.appId))
       throw invalidState("此应用已绑定其他空间");
+    if (input.reportChatEnabled && !(input.reportChatId || (!identityChange && c.reportChatId)))
+      throw badRequest("请指定汇报群 ID，或在群内 @机器人 设置当前群");
     const restart =
       identityChange ||
       fields.some((k) => input[k] !== undefined) ||
@@ -150,6 +158,11 @@ export class FeishuBridge {
         delete c.externalBots;
         this.repo.db.prepare("DELETE FROM v30_feishu_threads WHERE scope=?").run(space);
         this.repo.db.prepare("DELETE FROM v30_feishu_events WHERE spaceId=? AND id LIKE 'relay-create:%'").run(space);
+      }
+      if (identityChange || input.reportChatEnabled === false || (input.reportChatId && input.reportChatId !== c.reportChatId)) {
+        if (c.reportChatId) this.repo.db.prepare("UPDATE v30_feishu_cards SET pending=NULL WHERE spaceId=? AND recipient=? AND target LIKE ?")
+          .run(space, c.reportChatId, "%:report:%");
+        if (identityChange) { delete c.reportChatId; delete c.reportChatEnabled; }
       }
       Object.assign(c, publicFields);
       if (!c.agentRelayChatId) {
@@ -360,12 +373,15 @@ export class FeishuBridge {
         ? { operator: event.operator, action: event.action, context: event.context }
         : { message: event.message, sender: event.sender };
     const work: Work = { type: "in", kind, event: clean };
-    let dmText = "";
-    if (clean.message?.chat_type === "p2p") {
-      try { dmText = messageText(clean.message, config.botOpenId).text; } catch { /* The workflow validates malformed messages. */ }
+    let assistantText = "";
+    if (clean.message) {
+      try {
+        const parsed = messageText(clean.message, config.botOpenId);
+        if (parsed.mentioned || clean.message.chat_type === "p2p") assistantText = parsed.text;
+      } catch { /* The workflow validates malformed messages. */ }
     }
     const sensitive = ["bind_ai", "assistant_form"].includes(clean.action?.value?.action)
-      || (typeof dmText === "string" && (/^绑定\s/.test(dmText) || V.isSettingsMessage(dmText)));
+      || /^绑定\s/.test(assistantText) || V.isSettingsMessage(assistantText);
     const task = this.enqueue(space, "in:" + config.appId + ":" + id, work, sensitive);
     let timer: NodeJS.Timeout | undefined;
     try {
@@ -412,7 +428,9 @@ export class FeishuBridge {
     // Serialize edits and projections of a decision together. Other conversations can show
     // feedback while a model runs, and each member's DM/onboarding inputs stay in order.
     const decisionId = work.type === "out" ? (work.kind.startsWith("card.") ? work.entity : undefined) : work.event.action?.value?.cardId;
-    const lane = JSON.stringify(decisionId ? [space, "decision", decisionId] : [space, work.type,
+    // Instant callbacks validate live revisions. A slow model or an outgoing PATCH must not hold their response lane.
+    const instant = work.type === "in" && localActions.has(work.event.action?.value?.action);
+    const lane = instant ? key : JSON.stringify(decisionId ? [space, "decision", decisionId] : [space, work.type,
       work.type === "out" ? work.runId : work.event.operator?.open_id ?? work.event.sender?.sender_id?.open_id]);
     const task = (this.tasks.get(lane) ?? Promise.resolve())
       .catch(() => {})
@@ -431,14 +449,9 @@ export class FeishuBridge {
           const message = e instanceof DomainError ? e.message : "飞书操作未完成，请重新提交";
           const result = { toast: { type: "error", content: message } };
           store({ done: true, result });
-          const open =
-            work.event.operator?.open_id ??
-            (work.event.message?.chat_type === "p2p" ? work.event.sender?.sender_id?.open_id : undefined);
+          const open = work.event.message?.chat_type === "p2p" ? work.event.sender?.sender_id?.open_id : undefined;
           if (open) {
-            if (work.event.message?.chat_type === "p2p")
-              this.workflow.rememberDmChat(c, open, work.event.message?.chat_id, true);
-            else if (work.event.context?.open_chat_id)
-              this.workflow.rememberDmChat(c, open, work.event.context?.open_chat_id, false);
+            this.workflow.rememberDmChat(c, open, work.event.message?.chat_id, true);
             await this.workflow.sendDmText(c, open, message).catch((err) => {
               console.warn("[feishu] dm text failed:", err instanceof Error ? err.message : String(err));
             });

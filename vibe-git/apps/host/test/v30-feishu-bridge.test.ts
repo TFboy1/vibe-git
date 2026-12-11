@@ -11,6 +11,7 @@ import type { RegisterApp } from "../src/v30/feishu-register.js";
 import { buildApp } from "../src/app.js";
 import { signCards } from "../src/v30/feishu-cards.js";
 import { Negotiator } from "../src/v30/negotiation.js";
+import { HostCompute } from "../src/v30/compute.js";
 
 const cleanup: (() => unknown)[] = [];
 afterEach(async () => {
@@ -28,6 +29,8 @@ interface Fake {
   secret: string;
   messages: Wire[];
   requests: string[];
+  actionMessage(value: EventBody, recipient: string): Wire | undefined;
+  applyCard(msg: Wire | undefined, result: EventBody): void;
   close(): Promise<void>;
 }
 const fixtureUrl = new URL("../../../scripts/vnext-e2e-fixtures.mjs", import.meta.url).href;
@@ -171,8 +174,13 @@ async function setup(scenario: "human" | "relay" = "human", register?: RegisterA
     );
     return match!;
   };
-  const click = (open: string, value: EventBody, fields: object = {}) =>
-    push(actType, { operator: { open_id: open }, action: { value, form_value: fields } });
+  const click = async (open: string, value: EventBody, fields: object = {}, chatId?: string) => {
+    const msg = fake.actionMessage(value, chatId ?? open);
+    const result = await push(actType, { operator: { open_id: open }, action: { value, form_value: fields },
+      context: { open_message_id: msg?.id, open_chat_id: chatId } });
+    fake.applyCard(msg, result);
+    return result;
+  };
   const run = (id: string): V.Run =>
     JSON.parse(String(db.prepare("SELECT data FROM v30_runs WHERE id=?").get(id)?.data));
   const runs = () => db.prepare("SELECT id FROM v30_runs WHERE scope=? ORDER BY rowid").all(space.id).map(row => run(String(row.id)));
@@ -386,6 +394,145 @@ describe("飞书扫码接入", () => {
   });
 });
 describe("飞书双向协作", () => {
+  it("旧 PATCH 在途时，点选仍立即返回新卡，迟到的旧画面会被修正", async () => {
+    const f = await setup(), open = "ou_a";
+    await f.connectMember(open);
+    const welcome = f.wire(open, "onboard_goal"), native = fetch;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let delayed = false;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      if (init?.method === "PATCH" && !delayed) {
+        delayed = true;
+        await gate;
+      }
+      return native(url, init);
+    });
+    const menu = f.push(msgType, dm(open, "菜单"));
+    try {
+      await vi.waitFor(() => expect(delayed).toBe(true));
+      const pick = await f.card(open, "onboard_goal", v => v.goalKind === "change_align");
+      expect(await f.click(open, pick)).toMatchObject({ toast: { type: "success" }, card: { type: "raw" } });
+      expect(welcome.updates.at(-1)?.method).toBe("CALLBACK");
+    } finally { release(); await menu; }
+    await vi.waitFor(() => expect(buttons(welcome.content).find(b => b.value?.goalKind === "change_align")?.type).toBe("primary"));
+    expect(welcome.updates.slice(-2).map(u => u.method)).toEqual(["PATCH", "PATCH"]);
+  });
+
+  it("展示多题前沿并采纳逐题推荐，点选和表单推进第三轮；全员包含纯网页成员", async () => {
+    const f = await setup(), open = "ou_admin";
+    await f.connectMember(open);
+    const { invite } = await f.call("/invites", "POST");
+    const web = await f.app.inject({ method: "POST", url: "/api/v30/spaces/" + f.space.id + "/join",
+      payload: { invite, profile: { ...profile, displayName: "网页成员" } } });
+    expect(web.statusCode).toBe(200);
+    await f.push(msgType, dm(open, "讨论结算规则"));
+    await f.click(open, await f.card(open, "onboard_confirm"));
+    const initial = await f.card(open, "grill_freeze"), run = f.run(initial.runId);
+    expect(run.participantMemberIds).toEqual([f.member.id, web.json().member.id]);
+    const wire = f.wire(open, "grill_freeze"), read = () => JSON.parse(String(f.db.prepare("SELECT data FROM v30_interviews WHERE runId=? AND memberId=?").get(run.id, f.member.id)?.data));
+    const q1 = { id: "q1", title: "结算时间", body: "何时结算？", options: ["今日", "明日"], recommendedAnswer: "今日" };
+    const q2 = { ...q1, id: "q2", title: "到账方式", body: "采用何种到账方式？", recommendedAnswer: "原路退回" };
+    async function frontier(questions: typeof q1[], empty = false) {
+      // A web/skill turn can have written the extended exchange, even when this host still produces legacy exchanges.
+      const turns = read();
+      Object.assign(turns.at(-1), { questions, pendingBranches: ["清算"], frontierEmpty: empty });
+      f.db.prepare("UPDATE v30_interviews SET data=? WHERE runId=? AND memberId=?").run(JSON.stringify(turns), run.id, f.member.id);
+      const result = await f.push(actType, { operator: { open_id: open }, context: { open_message_id: wire.id },
+        action: { value: { action: "onboard_resume", memberId: f.member.id, runId: run.id } } });
+      f.fake.applyCard(wire, result);
+      return result.card.data;
+    }
+    const page = await frontier([q1, q2]);
+    expect(JSON.stringify(page)).toContain("Q2 - 到账方式");
+    expect(JSON.stringify(page)).toContain("待展开分支：清算");
+    expect(buttons(page).find(b => b.value?.action === "grill_freeze")?.type).toBe("default");
+    const accept = buttons(page).find(b => b.value?.action === "grill_accept_recommended")!;
+    expect(accept.type).toBe("primary");
+    await f.click(open, accept.value);
+    expect(read()[1]).toMatchObject({ mode: "fast", input: "结算时间：今日\n到账方式：原路退回" });
+    const only = await frontier([q1]);
+    await f.click(open, buttons(only).find(b => b.value?.option === "明日")!.value);
+    expect(read()[2]).toMatchObject({ mode: "full", input: "结算时间：明日" });
+    await f.click(open, await f.card(open, "grill_reply"), { answer: "节假日顺延" });
+    expect(read()[3]).toMatchObject({ mode: "full", input: "节假日顺延" });
+    const done = await frontier([], true);
+    expect(buttons(done).find(b => b.value?.action === "grill_freeze")).toMatchObject({ type: "primary", text: { content: "设计树已厘清 · 确认我的想法" } });
+    expect(buttons(done).some(b => b.value?.action === "grill_reply")).toBe(false);
+    expect((await f.click(open, accept.value)).toast.type).toBe("error");
+  });
+
+  it("队友没有本机算力时，按共享开关决定是否进入真实访谈入口", async () => {
+    const f = await setup();
+    await f.connectMember("ou_owner");
+    await f.push(msgType, dm("ou_peer", "讨论支付验收"));
+    const turn = vi.spyOn(HostCompute.prototype, "executeTurn").mockResolvedValueOnce({ status: "completed",
+      structuredOutput: { question: "如何验收？", nodes: [{ id: "p", parentId: null, tier: "FLEXIBLE", domain: "pm",
+        clauseId: "p", moduleId: "支付", statement: "保留付款记录", supportingAnchors: [] }] } });
+    const confirm = await f.card("ou_peer", "onboard_confirm");
+    await f.click("ou_peer", confirm);
+    expect(turn.mock.calls.map(([, request]) => request)).toContainEqual(expect.objectContaining({ actorRole: "local_grill", runId: f.runs()[0]!.id }));
+    await f.call("/assistant", "POST", { message: "关闭共享算力" });
+    await f.push(msgType, dm("ou_peer", "补充日志"));
+    expect(turn).toHaveBeenCalledTimes(1);
+    expect(f.wire("ou_peer", "bind_ai").content.header.title.content).toContain("访谈需要 AI");
+    expect(JSON.stringify(f.wire("ou_peer", "bind_ai").content)).toContain("开启共享算力");
+  });
+
+  it("群内 @ 就地设群、查进度与催办，里程碑复用汇报卡，2 分钟内不会重复提醒", async () => {
+    const f = await setup(), owner = "ou_owner", peer = "ou_peer", chat = "oc_project";
+    await f.connectMember(owner);
+    await f.push(msgType, dm(peer, "你好"));
+    const group = (open: string, text: string, mention = true) => {
+      const incoming = dm(open, (mention ? "@_user_1 " : "") + text);
+      return f.push(msgType, { ...incoming, message: { ...incoming.message, chat_type: "group", chat_id: chat,
+        mentions: mention ? [{ key: "@_user_1", id: { open_id: "ou_host" } }] : [] } });
+    };
+    const inGroup = () => f.fake.messages.filter(m => m.recipient === chat);
+    await group(owner, "把这个群设为汇报群", false);
+    expect(inGroup()).toHaveLength(0);
+    await group(owner, "你好");
+    expect(JSON.stringify(inGroup().at(-1)?.content)).toContain("群内空间助手");
+    await group(peer, "把这个群设为汇报群");
+    expect(JSON.stringify(inGroup().at(-1)?.content)).toContain("管理员");
+    await group(owner, "把这个群设为汇报群");
+    expect(await f.call("/feishu/config")).toMatchObject({ reportChatEnabled: true, reportChatId: chat });
+    const peerId = (await f.card(peer, "onboard_confirm")).memberId;
+    const run = await f.call("/runs", "POST", { title: "群聊验收", objective: "完成验收", participantMemberIds: [peerId], negotiationConfig: { tokenBudget: 10000 } });
+    await vi.waitFor(() => expect(inGroup().filter(m => m.content.header.title.content.startsWith("团队汇报"))).toHaveLength(1));
+    const report = inGroup().at(-1)!;
+    await group(owner, "汇报一下进度");
+    expect(inGroup().at(-1)?.receiveIdType).toBe("chat_id");
+    expect(JSON.stringify(inGroup().at(-1)?.content)).toContain("待提交");
+    await group(owner, "把进度发到群里");
+    expect(report.updates.map(u => u.method)).toEqual(["POST", "PATCH"]);
+    expect(inGroup().filter(m => m.content.header.title.content.startsWith("团队汇报"))).toEqual([report]);
+    await group(peer, "催队友");
+    expect(JSON.stringify(inGroup().at(-1)?.content)).toContain("发起人或空间管理员");
+    const frozenNow = Date.now(), clock = vi.spyOn(Date, "now").mockReturnValue(frozenNow);
+    await group(owner, "在群里催一下");
+    const nudges = () => inGroup().filter(m => m.content.header.title.content.startsWith("团队待办提醒"));
+    expect(JSON.stringify(nudges()[0]?.content)).toContain("<at id=ou_peer></at>");
+    const reminder = f.wire(peer, "open_todo");
+    expect(reminder.receiveIdType).toBe("open_id");
+    expect((await f.click(peer, await f.card(peer, "open_todo"))).card.type).toBe("raw");
+    clock.mockReturnValue(frozenNow + 119999);
+    await group(owner, "催队友");
+    expect(JSON.stringify(inGroup().at(-1)?.content)).toContain("2 分钟冷却");
+    expect(nudges()).toHaveLength(1);
+    clock.mockReturnValue(frozenNow + 120000);
+    await group(owner, "催队友");
+    expect(nudges()).toHaveLength(2);
+    clock.mockRestore();
+    f.db.prepare("UPDATE v30_runs SET data=? WHERE id=?").run(JSON.stringify({ ...run, status: "FROZEN_EXECUTING" }), run.id);
+    await f.call("/runs/" + run.id + "/close", "POST", { status: "COMPLETED" });
+    await vi.waitFor(() => expect(report.content.header.title.content).toContain("议题已完成"));
+    expect(f.fake.messages.some(m => m.recipient === peer && m.content.header.title.content.includes("议题已完成"))).toBe(true);
+    expect(f.runs()).toHaveLength(1);
+    await group(owner, "关闭群聊汇报");
+    expect((await f.call("/feishu/config")).reportChatEnabled).toBe(false);
+    expect(f.db.prepare("SELECT 1 FROM v30_feishu_events WHERE id LIKE 'dmchat:%' AND data LIKE ?").get("%" + chat + "%")).toBeUndefined();
+  });
   it("问候和菜单反复打开同一张三问卡，不创建议题", async () => {
     const f = await setup();
     await f.config();
@@ -418,9 +565,13 @@ describe("飞书双向协作", () => {
       ["onboard_role", "role", "backend"], ["onboard_goal", "goalKind", "change_align"],
       ["onboard_delegation", "delegation", "strict"]
     ] as const) {
-      await f.click(open, await f.card(open, action, v => v[key] === selected));
+      const before = welcome.updates.length;
+      const result = await f.click(open, await f.card(open, action, v => v[key] === selected));
+      expect(result).toMatchObject({ toast: { type: "success", content: "已记录" }, card: { type: "raw", data: welcome.content } });
       expect(buttons(welcome.content).filter(b => b.value.action === action && b.type === "primary").map(b => b.value[key])).toEqual([selected]);
-      expect(welcome.updates.at(-1)?.method).toBe("PATCH");
+      expect(welcome.updates.slice(before).map(u => u.method)).toEqual(["CALLBACK"]);
+      expect(f.db.prepare("SELECT messageId,pending FROM v30_feishu_cards WHERE spaceId=? AND recipient=? AND target LIKE '%:onboard'")
+        .get(f.space.id, open)).toEqual({ messageId: welcome.id, pending: null });
     }
     expect(f.runs().map(r => r.id)).toEqual([stale.id]);
     expect(f.beforeTurn).not.toHaveBeenCalled();
@@ -503,6 +654,7 @@ describe("飞书双向协作", () => {
     await f.call("/rbac", "PUT", { rbacEnabled: true });
     await f.push(msgType, dm(open, "审核验收标准"));
     const role = await f.card(open, "onboard_role", v => v.role === "qa");
+    expect(JSON.stringify(f.wire(open, "onboard_role").content)).toContain("受空间权限策略保护");
     expect((await f.click("ou_admin", role)).toast.type).toBe("error");
     expect((await f.click(open, role)).toast.content).toContain("管理员");
     await f.click(open, await f.card(open, "onboard_delegation", v => v.delegation === "strict"));
@@ -621,7 +773,8 @@ describe("飞书双向协作", () => {
     const first = (await callback("spaces/" + f.space.id + "/feishu/card-action", action)).json();
     expect(first.toast.type).toBe("success");
     expect((await callback("feishu/card-action", action)).json()).toEqual(first);
-    expect(f.wire("ou_new", "grill_freeze")).toBeTruthy();
+    expect(f.wire("ou_new", "bind_ai").content.header.title.content).toContain("访谈需要 AI");
+    expect(f.db.prepare("SELECT count(*) AS n FROM v30_interviews").get()?.n).toBe(0);
     expect(f.runs()).toHaveLength(1);
     const updated = await f.app.inject({
       method: "PUT",
@@ -663,8 +816,8 @@ describe("飞书双向协作", () => {
     await f.call("/me/credential", "PUT", { provider: "openai", model: "gpt-4o-mini", apiKey: "alpha-key" });
     await f.push(msgType, dm("ou_b", "讨论新接口"));
     await f.click("ou_b", await f.card("ou_b", "onboard_confirm"));
-    const id = (await f.card("ou_b", "grill_freeze")).runId;
-    await f.click("ou_b", await f.card("ou_b", "bind_ai"), { key: "beta-secret" });
+    const bind = await f.card("ou_b", "bind_ai"), id = bind.runId;
+    await f.click("ou_b", bind, { key: "beta-secret" });
     expect(JSON.stringify(f.db.prepare("SELECT data FROM v30_feishu_events").all())).not.toContain("beta-secret");
     await f.push(msgType, dm("ou_b", "旧版要兼容"));
     await f.click("ou_a", await f.card("ou_a", "onboard_list"));

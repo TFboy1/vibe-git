@@ -113,6 +113,26 @@ export async function fakeFeishu() {
   const codes = new Map(), groups = [], invitedBots = [], invitedUsers = [];
   const resources = new Map(), cloudDocs = new Map(), blockOpenIds = new Set();
   const socket = new WebSocketServer({noServer:true});
+  const callbacks = new Map();
+  function actionMessage(value, recipient) {
+    const matches = element => element && (element.value && JSON.stringify(element.value) === JSON.stringify(value) ||
+      [...(element.actions ?? []), ...(element.elements ?? [])].some(matches));
+    return messages.find(m => (!recipient || m.recipient === recipient) && matches(m.content));
+  }
+  function applyCard(msg, result) {
+    if (msg && result?.card?.type === "raw") {
+      msg.content = result.card.data;
+      msg.updates.push({ method: "CALLBACK", content: msg.content, at: performance.now() });
+    }
+  }
+  socket.on("connection", ws => ws.on("message", bytes => {
+    const ack = frame.decode(bytes), id = ack.headers.find(h => h.key === "message_id")?.value;
+    const msg = callbacks.get(id);
+    if (!msg) return;
+    callbacks.delete(id);
+    const data = JSON.parse(Buffer.from(ack.payload).toString("utf8")).data;
+    if (data) applyCard(msg, JSON.parse(Buffer.from(data, "base64").toString("utf8")));
+  }));
   const server = createServer(async (req,res) => {
     const url = new URL(req.url,"http://localhost"), raw = await text(req);
     requests.push(url.pathname);
@@ -187,11 +207,19 @@ export async function fakeFeishu() {
   await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
   function send(type,event,id=randomUUID()) {
     assert.equal(socket.clients.size,1,"official SDK WebSocket connected");
+    if (type === "card.action.trigger") {
+      const msg = event.context?.open_message_id ? messages.find(m => m.id === event.context.open_message_id)
+        : actionMessage(event.action.value, event.context?.open_chat_id ?? event.operator.open_id);
+      if (msg) {
+        callbacks.set(id, msg);
+        event = { ...event, context: { ...event.context, open_message_id: msg.id } };
+      }
+    }
     const body={schema:"2.0",header:{event_type:type,event_id:id,app_id:"cli_fe15800000000001"},event};
     const headers=Object.entries({type:"event",message_id:id,sum:"1",seq:"0"}).map(([key,value])=>({key,value}));
     [...socket.clients][0].send(frame.encode({seq:1,log:1,service:1,method:1,headers,payload:Buffer.from(JSON.stringify(body))}).finish());
   }
-  return {origin:"http://127.0.0.1:"+server.address().port,secret,requests,messages,historyMessages,groups,invitedBots,invitedUsers,resources,cloudDocs,blockOpenIds,send,
+  return {origin:"http://127.0.0.1:"+server.address().port,secret,requests,messages,historyMessages,groups,invitedBots,invitedUsers,resources,cloudDocs,blockOpenIds,send,actionMessage,applyCard,
     confirmScan(url) {
       const user = new URL(url).searchParams.get("user_code");
       const code = [...codes.values()].find(c => c.user === user);
