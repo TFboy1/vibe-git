@@ -299,6 +299,7 @@ export const FeishuBridgeConfig = object({
   spaceId: str, enabled: T.Boolean(), connectionMode: FeishuConnectionMode, appId: T.String(),
   hasAppSecret: T.Boolean(), hasVerificationToken: T.Boolean(), hasEncryptKey: T.Boolean(),
   apiBaseUrl: optional(str), agentRelayEnabled: T.Boolean(), agentRelayChatId: optional(str),
+  reportChatEnabled: optional(T.Boolean()), reportChatId: optional(str),
   allowExternalAgentReplies: T.Boolean(), status: FeishuBridgeStatus,
   botOpenId: optional(str), botName: optional(str), lastConnectedAt: optional(str), lastError: optional(str),
   externalBots: optional(T.Array(object({ memberId: str, appId: str, openId: optional(str) })))

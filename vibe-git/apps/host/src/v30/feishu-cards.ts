@@ -1,5 +1,7 @@
 import { v30 as V } from "@vibe-git/protocol";
 import { hash } from "./repository.js";
+import { runStatus, type RunTodo } from "./progress.js";
+export { runStatus };
 const plain = (content: string) => ({ tag: "plain_text", content });
 const line = (content: string) => ({ tag: "div", text: plain(content) });
 const btn = (label: string, value: object, primary = false) => ({
@@ -52,10 +54,6 @@ const goals = {
 const delegations: Record<V.DelegationMode, string> = {
   tiered: "智能协商（推荐）", strict: "严格先问我", autonomous_ratify: "全权代理谈完再批"
 };
-export const runStatus: Record<V.Run["status"], string> = {
-  GRILLING: "梳理想法中", NEGOTIATING: "助手协商中", AWAITING_DECISIONS: "等待团队决策", AWAITING_SIGNOFF: "等待签收",
-  OVERLAP_BLOCKED: "等待上游议题", FROZEN_EXECUTING: "执行中", COMPLETED: "已完成", ABORTED: "已中止"
-};
 export const thinkingCard = (title: string, detail: string) => card(title, [line(detail)], "wathet");
 export const helpCard = (r: V.AssistantReply) => card("空间设置 · /help", [
   line(r.text), ...(r.sections ?? []).map(s => line(s.title + "\n" + s.description + "\n试试「" + [s.example, ...(s.more ?? [])].join("」「") + "」")),
@@ -78,7 +76,7 @@ export function assistantCard(r: V.AssistantReply, memberId: string, target: str
   }
   return card(r.pendingAction ? "请确认空间操作" : "空间助手", elements, r.pendingAction ? "orange" : "blue");
 }
-export function onboardCard(member: V.Member, state: FeishuOnboardState) {
+export function onboardCard(member: V.Member, state: FeishuOnboardState, roleProtected = false) {
   const memberId = member.id;
   const preview = Array.from(state.pendingTopic ?? "");
   const roleButton = (role: V.DomainRole) => btn(roles[role], { action: "onboard_role", memberId, role }, state.role === role);
@@ -86,6 +84,7 @@ export function onboardCard(member: V.Member, state: FeishuOnboardState) {
     ...(preview.length ? [line("已记住你刚发的内容：「" + preview.slice(0, 100).join("") +
       (preview.length > 100 ? "…" : "") + "」，先点选下面 3 个问题（约 10 秒），点确认后马上开始梳理！")] : []),
     line("问题 1 · 你的角色是什么？"),
+    ...(roleProtected ? [line("当前角色「" + roles[member.roles[0]!] + "」受空间权限策略保护。如需变更，请联系空间管理员。")] : []),
     actions(roleButton("pm"), roleButton("design"), roleButton("frontend")),
     actions(roleButton("backend"), roleButton("qa"), roleButton("lead"),
       ...(["mobile", "infra"].includes(state.role) ? [roleButton(state.role)] : [])),
@@ -124,15 +123,31 @@ export function activeRunsCard(member: V.Member, runs: V.Run[], page = 0) {
   ]);
 }
 const tiers = { HARD: "必须满足", FLEXIBLE: "可协商", DELEGATED: "交给助手", OPEN_Q: "待澄清" };
+export interface GrillCardDraft {
+  question: string;
+  nodes: V.BoundaryNode[];
+  questions?: { id: string; title: string; body: string; options?: string[]; recommendedAnswer: string }[];
+  frontierEmpty?: boolean;
+  pendingBranches?: string[];
+}
 export function grillCard(
   run: V.Run,
   member: V.Member,
-  draft: { question: string; nodes: V.BoundaryNode[] },
+  draft: GrillCardDraft,
   revision: string
 ) {
   const base = { runId: run.id, memberId: member.id, revision };
+  const questions = draft.questions ?? [], only = questions.length === 1 ? questions[0] : undefined;
   return card("整理我的想法 · " + run.title, [
-    line(draft.question),
+    ...(questions.length ? questions.map((q, i) => line("❓ Q" + (i + 1) + " - " + q.title + "\n" + q.body + "\n➡️ 推荐：" + q.recommendedAnswer)) : [line(draft.question)]),
+    ...(draft.pendingBranches?.length ? [line("待展开分支：" + draft.pendingBranches.join("、"))] : []),
+    ...(!draft.frontierEmpty ? [
+      actions(btn("全部接受推荐，进入下一轮 →", { ...base, action: "grill_accept_recommended" }, true)),
+      ...(only?.options && only.options.length >= 2 && only.options.length <= 4
+        ? [actions(...only.options.map(option => btn(option, { ...base, action: "grill_answer_option", questionId: only.id, option })))] : []),
+      line("直接回复私聊文字可逐题作答或修改某题，或点上方按钮按推荐继续追问"),
+      form("提交回答", { ...base, action: "grill_reply" }, [["answer", "你的回答或修改意见"]])
+    ] : []),
     ...draft.nodes.flatMap((n) => [
       line(tiers[n.tier] + " · " + n.statement),
       ...(n.domain === member.roles[0] || member.roles.includes(n.domain)
@@ -145,11 +160,28 @@ export function grillCard(
           ]
         : [])
     ]),
-    actions(btn("确认我的想法", { ...base, action: "grill_freeze" }, true)),
+    actions(btn(draft.frontierEmpty ? "设计树已厘清 · 确认我的想法" : "提前确认我的想法", { ...base, action: "grill_freeze" }, !!draft.frontierEmpty)),
     ...(!V.canRunOnHost(member.computeBackend.primary) ? aiForm(base) : [])
   ]);
 }
 export const notice = (title: string, text: string) => card(title, [line(text)]);
+export const groupHelpCard = () => notice("群内空间助手", "在群里 @我，说「汇报一下进度」「催一下队友」或「把这个群设为汇报群」。发送 /help 查看用法。");
+export const reportCard = (run: V.Run, lines: string[]) => card((run.status === "COMPLETED" ? "🎉 议题已完成 · " : "团队汇报 · ") + run.title, lines.flatMap(textBlocks), "green");
+export const actionNotice = (title: string, detail: string, label: string, value: object) =>
+  card(title, [line(detail), actions(btn(label, value, true))]);
+export const nudgeCard = (run: V.Run, memberId: string, todos: RunTodo[], note?: string) =>
+  card("催办提醒 · " + run.title, [
+    line(note || "队友提醒你处理以下待办。"),
+    ...todos.map(t => actions(btn(t.label, { action: "open_todo", runId: run.id, memberId, kind: t.kind, id: t.id })))
+  ], "orange");
+export const groupNudgeCard = (run: V.Run, targets: { open: string; labels: string[] }[], note?: string) =>
+  card("团队待办提醒 · " + run.title, [
+    ...(note ? [line(note)] : []),
+    ...targets.flatMap(t => [{ tag: "div", text: { tag: "lark_md", content: '<at id=' + t.open + '></at>' } }, line(t.labels.join("；"))])
+  ], "orange");
+export const aiSetupCard = (run: V.Run, memberId: string, detail: string, retryInput: string) => card("访谈需要 AI · " + run.title, [
+  line(detail), ...aiForm({ runId: run.id, memberId, retryInput })
+]);
 export const inviteCard = (run: V.Run, memberId: string) => card("邀请你参与 · " + run.title, [
   line("进入议题后，直接私聊回复你的想法即可开始梳理。"),
   actions(btn("继续这个议题", { action: "onboard_resume", memberId, runId: run.id }, true))
