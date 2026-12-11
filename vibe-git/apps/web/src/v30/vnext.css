@@ -607,6 +607,19 @@
   background: #e0eee5;
   border-bottom-right-radius: 4px;
 }
+.vn-frontier-question + .vn-frontier-question {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--vn-line);
+}
+.vn-frontier-question h3 { margin: 0; font-size: 16px; }
+.vn-frontier-question p { margin: 6px 0; }
+.vn-frontier-question .vn-tags { margin: 8px 0; }
+.vn-frontier-question .vn-tags span { padding: 2px 8px; border: 1px solid var(--vn-line); border-radius: 12px; }
+.vn-recommendation { color: var(--vn-green); font-weight: 600; }
+.vn-pending-branches, .vn-compute-hint { color: var(--vn-muted); font-size: 13px; }
+.vnext button.primary.vn-frontier-confirm { background: #2457a8; border-color: #2457a8; }
+.vnext button.primary.vn-frontier-confirm:hover:not(:disabled) { background: #1b4588; }
 .vn-panel,
 .vnext details.vn-panel {
   min-width: 0;

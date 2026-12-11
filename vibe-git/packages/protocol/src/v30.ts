@@ -184,7 +184,7 @@ export type LegacyV20Archive = Static<typeof LegacyV20Archive>;
 export const LegacyV20MigrationResult = object({ created: T.Boolean(), archive: LegacyV20Archive });
 export type LegacyV20MigrationResult = Static<typeof LegacyV20MigrationResult>;
 
-export const Space = object({ id: str, name: str, createdAt: str });
+export const Space = object({ id: str, name: str, createdAt: str, sharedComputeEnabled: optional(T.Boolean()) });
 export type Space = Static<typeof Space>;
 export interface SpaceList { spaces: Space[]; hasLegacyV20: boolean }
 export interface InviteNetwork {

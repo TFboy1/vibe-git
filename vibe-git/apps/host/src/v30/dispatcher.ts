@@ -3,6 +3,7 @@ import { v30 as V } from "@vibe-git/protocol";
 import { badRequest, forbidden, invalidState } from "../domain/errors.js";
 import { HostCompute, BudgetStop } from "./compute.js";
 import { now, uid, type Repository } from "./repository.js";
+import { hasSharedComputeCandidate, resolveSharedCompute } from "./shared-compute.js";
 
 import { checkProxyReply } from "./spec.js";
 
@@ -21,6 +22,7 @@ function deadlines(run: V.Run, t = Date.now()) {
 export class Dispatcher {
   private readonly timer: NodeJS.Timeout;
   private readonly active = new Set<Promise<unknown>>();
+  private readonly checking = new Set<string>();
   onReady: (run: V.Run) => void = () => {};
   constructor(
     readonly repo: Repository,
@@ -82,22 +84,38 @@ export class Dispatcher {
     );
     return result;
   }
-  private async server(run: V.Run, j: V.NegotiationDispatchJob, spec: V.ComputeBackendSpec) {
+  private async server(run: V.Run, j: V.NegotiationDispatchJob, personalOverride?: V.ComputeBackendSpec) {
     this.save(run, j, "RUNNING_SERVER_PROXY");
     try {
-      return this.finish(run, j, await this.proxy.executeTurn(j.billingMemberId, j.request, spec));
+      return this.finish(run, j, await this.proxy.executeTurn(j.billingMemberId, j.request, personalOverride));
     } catch (e) {
       this.finish(run, j, { status: "failed", error: e instanceof Error ? e.message : "供应商调用失败" });
       if (e instanceof BudgetStop) throw e;
       return j.result!;
     }
   }
-  private background(run: V.Run, j: V.NegotiationDispatchJob, spec: V.ComputeBackendSpec) {
-    const work = this.server(run, j, spec)
-      .catch(() => {})
-      .then(() => this.onReady(run));
+  private background(run: V.Run, call: Promise<V.ComputeTurnResult | undefined>) {
+    const work = call.then(result => { if (result) this.onReady(run); }, () => this.onReady(run));
     this.active.add(work);
     void work.finally(() => this.active.delete(work));
+  }
+  private async queuedServer(run: V.Run, j: V.NegotiationDispatchJob, m: V.Member, t: number) {
+    if (this.checking.has(j.id)) return;
+    if (V.canRunOnHost(m.computeBackend.primary) || (m.computeBackend.fallback && V.canRunOnHost(m.computeBackend.fallback)) ||
+        hasSharedComputeCandidate(this.repo, run.spaceId, m.id, run)) {
+      this.checking.add(j.id);
+      try {
+        const source = await resolveSharedCompute(this.repo, this.proxy, run.spaceId, m.id, run);
+        // A Runner, a relay reply, a cancellation or a takeover can win while checking Codex login.
+        const current = this.repo.get("dispatch_jobs", run.id, j.id);
+        if (current.status !== j.status || current.claimId || this.run(run.id).status !== "NEGOTIATING" ||
+            this.online(this.repo.get("members", run.spaceId, m.id), Date.now()).length) return;
+        if (source) return this.server(run, current, source.shared ? undefined : source.spec);
+      } finally {
+        this.checking.delete(j.id);
+      }
+    }
+    if (t >= Date.parse(j.softDeadline) && j.status !== "WAITING_WAKEUP") this.save(run, j, "WAITING_WAKEUP");
   }
   async execute(run: V.Run, req: V.ComputeTurnRequest): Promise<V.ComputeTurnResult> {
     const id = req.billingMemberId;
@@ -145,11 +163,12 @@ export class Dispatcher {
       }
     }
     if (m.computeBackend.primary.kind === "api_key" || V.isHostCodex(m.computeBackend.primary))
-      return this.server(run, j, m.computeBackend.primary);
+      return this.server(run, j);
     if (this.online(m, t).length) this.save(run, j, "RUNNING_LOCAL_RUNNER");
     else {
       this.save(run, j, "QUEUED_OFFLINE");
-      if (m.computeBackend.fallback?.kind === "api_key") return this.server(run, j, m.computeBackend.fallback);
+      const result = await this.queuedServer(run, j, m, t);
+      if (result) return result;
     }
     throw new WaitingForRunner();
   }
@@ -242,12 +261,7 @@ export class Dispatcher {
       if (j.request.actorRole === "member_proxy" && !j.request.humanReply && queued(j.status) &&
         t - Date.parse(j.createdAt) < Math.min(30000, run.negotiationConfig.softOfflineTimeoutSec * 1000) &&
         this.repo.find("feishu_configs", run.spaceId, run.spaceId)?.allowExternalAgentReplies) continue;
-      const server = V.canRunOnHost(m.computeBackend.primary) ? m.computeBackend.primary : m.computeBackend.fallback;
-      if (server && V.canRunOnHost(server)) {
-        this.background(run, j, server);
-        continue;
-      }
-      if (t >= Date.parse(j.softDeadline) && j.status !== "WAITING_WAKEUP") this.save(run, j, "WAITING_WAKEUP");
+      this.background(run, this.queuedServer(run, j, m, t));
     }
   }
   completeRelay(run: V.Run, reply: V.FeishuRelayEnvelope) {
@@ -395,7 +409,7 @@ export class Dispatcher {
       spec.credentialVaultRef !== m.id
     )
       throw invalidState("作业状态或 BYOK 配置不可接管");
-    this.background(run, j, spec);
+    this.background(run, this.server(run, j, spec));
     return j;
   }
   escalate(run: V.Run, actor: V.Member, id: string, action: "acting_dri" | "exclude", reason: string, acting?: string) {

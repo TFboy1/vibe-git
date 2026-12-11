@@ -3,6 +3,9 @@ import { Type as T, type Static } from "@sinclair/typebox";
 import { badRequest, forbidden, invalidState } from "../domain/errors.js";
 import { authorize, policy } from "./rbac.js";
 import { now, uid, type Repository } from "./repository.js";
+export function defaultRunParticipants(repo: Repository, spaceId: string) {
+  return repo.activeMembers(spaceId).map(member => member.id);
+}
 export const runInput = V.object({
   title: V.str,
   objective: V.str,

@@ -4,7 +4,7 @@ import type { WsFactory } from "./feishu-client.js";
 import type { RegisterApp } from "./feishu-register.js";
 import { feishuRoutes } from "./feishu-routes.js";
 import { governanceRoutes } from "./governance-routes.js";
-import { authorize, policy, updatePolicy } from "./rbac.js";
+import { admin, authorize, policy, updatePolicy } from "./rbac.js";
 import { changeMember, updateProfile } from "./members.js";
 import { assistantInput, confirmInput, settingInput } from "./assistant.js";
 import type { DatabaseSync } from "node:sqlite";
@@ -17,6 +17,7 @@ import { v30 as V, type CloudflareTunnelStatus } from "@vibe-git/protocol";
 import { badRequest, forbidden, invalidState, unavailable } from "../domain/errors.js";
 import { HostCompute, credentialInput, credentialTestInput, type Transport } from "./compute.js";
 import { LocalCodex, localHostAllowed, type CodexHooks } from "./codex-local.js";
+import { hasSharedComputeCandidate, setSharedComputeEnabled } from "./shared-compute.js";
 import { Vault } from "./vault.js";
 import { createMirror, updateMirror, Mirrors } from "./mirror.js";
 import {
@@ -331,12 +332,19 @@ export async function routes(
     engine.dispatcher.tick();
     return member;
   });
+  app.patch<Path>(spacePath, async (q) => {
+    const member = me(q);
+    admin(repo, member);
+    const { sharedComputeEnabled } = check(V.object({ sharedComputeEnabled: T.Boolean() }), q.body);
+    return setSharedComputeEnabled(repo, member.spaceId, sharedComputeEnabled);
+  });
   app.get<Path>(spacePath, async (q) => {
     const m = me(q),
       s = m.spaceId,
       permissions = policy(repo, s);
     return {
       space: repo.get("spaces", "", s),
+      sharedComputeCandidate: hasSharedComputeCandidate(repo, s, m.id),
       member: m,
       canEditRoles: !permissions.rbacEnabled || permissions.roles[m.id] === "space_admin",
       isSpaceAdmin: permissions.roles[m.id] === "space_admin",
@@ -418,6 +426,7 @@ export async function routes(
     const thread = run.status === "NEGOTIATING" && config.status === "connected" && config.agentRelayEnabled ? repo.find("feishu_threads",run.spaceId,run.id) : undefined;
     return {
       run,
+      sharedComputeCandidate: hasSharedComputeCandidate(repo, run.spaceId, member.id, run),
       jobs: repo.list("dispatch_jobs", run.id).map(({ id, targetMemberId, billingMemberId, status, updatedAt }) => ({
         id,
         targetMemberId,

@@ -26,6 +26,7 @@ export interface SpaceData {
   canManageFeishu: boolean;
   ownershipReviews: { runId: string; taskId: string; title: string; headSha: string; paths: string[] }[];
   space: V.Space;
+  sharedComputeCandidate?: boolean;
   member: V.Member;
   members: V.Member[];
   runs: V.Run[];
@@ -41,10 +42,15 @@ interface InboxItem {
 }
 export interface Exchange {
   question: string;
+  questions?: { id: string; title: string; body: string; options?: string[]; recommendedAnswer: string }[];
+  pendingBranches?: string[];
+  frontierEmpty?: boolean;
+  acceptanceText?: string;
   nodes: V.BoundaryNode[];
   input: string;
 }
 export interface RunData {
+  sharedComputeCandidate?: boolean;
   feishuThread?: V.FeishuRunThread;
   confirmableTaskIds: string[];
   jobs: Pick<V.NegotiationDispatchJob, "id" | "targetMemberId" | "billingMemberId" | "status" | "updatedAt">[];
@@ -72,6 +78,11 @@ export const useVNext = defineStore("v30", () => {
     busy = ref(false),
     live = ref(false);
   const selectedRun = computed(() => data.value?.runs.find(r => r.id === runId.value));
+  const sharedCompute = computed(() => {
+    const backend = data.value?.member.computeBackend;
+    return !!(detail.value?.sharedComputeCandidate ?? data.value?.sharedComputeCandidate) &&
+      ![backend?.primary, backend?.fallback].some(spec => spec && V.canRunOnHost(spec));
+  });
   const hasLegacyV20 = ref(false), network = ref<V.InviteNetwork>();
   const inviteOrigin = computed(() => network.value?.publicOrigin ?? network.value?.lanOrigins[0] ?? location.origin);
   const inviteBadge = computed(() => {
@@ -374,7 +385,7 @@ export const useVNext = defineStore("v30", () => {
     hasLegacyV20, network, inviteOrigin, inviteBadge, loadNetwork,
     notices, unread, toast, markRead, assistantOpen, replies, askAssistant, assistantAction,
     feishuConnected,
-    pendingChat, negotiationStep, chatTurn, selectedRun,
+    pendingChat, negotiationStep, chatTurn, selectedRun, sharedCompute,
     grill,
     inbox,
     onlineIds,

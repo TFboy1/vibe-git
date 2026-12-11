@@ -1,15 +1,47 @@
-import { Type as T } from "@sinclair/typebox";
+import { Type as T, type Static } from "@sinclair/typebox";
 import { v30 as V } from "@vibe-git/protocol";
 import { badRequest, invalidState } from "../domain/errors.js";
 import { HostCompute, readOnlyTools } from "./compute.js";
 import { hash, now, uid, type Repository } from "./repository.js";
 import { assertAnchor } from "./spec.js";
 
-interface Exchange {
+export const interviewOutput = V.object({
+  question: V.str,
+  nodes: T.Array(V.BoundaryNode, { minItems: 1, maxItems: 16 }),
+  questions: T.Optional(T.Array(V.object({
+    id: V.str, title: V.str, body: V.str,
+    options: T.Optional(T.Array(V.str, { minItems: 2, maxItems: 4 })),
+    recommendedAnswer: V.str
+  }), { maxItems: 8 })),
+  frontierEmpty: T.Optional(T.Boolean()),
+  pendingBranches: T.Optional(T.Array(V.str, { maxItems: 12 }))
+});
+export interface Exchange extends Static<typeof interviewOutput> {
   mode: "fast" | "full";
   input: string;
-  question: string;
-  nodes: V.BoundaryNode[];
+  acceptanceText?: string;
+}
+export function formatFrontierAcceptance(exchange: Pick<Exchange, "questions">) {
+  const answers = exchange.questions?.map(q => q.id + "=" + q.recommendedAnswer);
+  return "全部接受本轮推荐方案，请展开设计树下一轮前沿问题" + (answers?.length ? "：\n" + answers.join("\n") : "。");
+}
+function formatExchange(mode: Exchange["mode"], input: string, output: Static<typeof interviewOutput>): Exchange {
+  const exchange: Exchange = { mode, input, ...output };
+  if (exchange.questions?.length) {
+    exchange.questions = exchange.questions.map((q, i) => ({
+      ...q, id: "Q" + (i + 1),
+      recommendedAnswer: q.recommendedAnswer.replace(/^(?:➡️?\s*)?(?:推荐[：:]\s*)?/u, "").trim() || q.recommendedAnswer
+    }));
+    if (!/❓\s*(?:\*\*)?Q1\b/u.test(exchange.question)) {
+      exchange.question = exchange.questions.map(q =>
+        "❓ **" + q.id + "** - **" + q.title + "**: " + q.body + "\n\n➡️ 推荐：" + q.recommendedAnswer
+      ).join("\n\n---\n\n");
+    }
+    exchange.acceptanceText = formatFrontierAcceptance(exchange);
+  }
+  if (exchange.questions?.length || exchange.pendingBranches?.length) exchange.frontierEmpty = false;
+  else if (exchange.frontierEmpty) exchange.questions = [];
+  return exchange;
 }
 export function history(repo: Repository, run: V.Run, member: V.Member): Exchange[] {
   const row = repo.db.prepare("SELECT data FROM v30_interviews WHERE runId=? AND memberId=?").get(run.id, member.id);
@@ -38,10 +70,6 @@ export function context(repo: Repository, run: V.Run, member: V.Member) {
     )
   };
 }
-export const interviewOutput = V.object({
-  question: V.str,
-  nodes: T.Array(V.BoundaryNode, { minItems: 1, maxItems: 16 })
-});
 const remit: Record<V.DomainRole, string> = {
   pm: "业务目标、非目标、验收与优先级",
   design: "交互状态、体验及响应边界",
@@ -62,8 +90,6 @@ export async function interview(
 ) {
   const facts = context(repo, run, member);
   if (run.status !== "GRILLING" || repo.find("grills", run.id, member.id)) throw invalidState("边界已经冻结");
-  if (mode === "fast" && facts.exchanges.length >= 2)
-    throw invalidState("快速模式最多两轮，可以编辑后冻结或切换完整模式");
   repo.event(run.spaceId, run.id, "index.lookup", run.id);
   const result = await adapter.executeTurn(member.id, {
     actorRole: "local_grill",
@@ -72,10 +98,23 @@ export async function interview(
     billingMemberId: member.id,
     targetActorMemberId: member.id,
     systemPrompt:
-      "先查现行条款、近期 ADR 及已公开边界。已有答案不得问人。仅询问：" +
-      member.roles.map((r) => remit[r]).join("、") +
-      "。超域项标 OPEN_Q 并指定 targetDomain。同一边界沿用 clauseId 和节点 id。" +
-      (mode === "fast" ? "只问一个关键问题。" : "逐轮澄清边界及验收条件。"),
+      "先查现行条款、近期 ADR、代码仓和文档中心索引、已公开边界。查事实由你负责，只有决策交给本人。" +
+      "优先用 query_central_index、get_clause、get_adr、get_grill_node 只读查证，绝不向人索取能查到的事实。" +
+      "尚在查证的事实是未定前提，暂缓依赖它的问题，本轮照常提出其他已就绪的问题。\n" +
+      "把需求映射为设计树（Design Tree）：每项决策都分叉到依赖它的下游决策。穷尽追问直至双方理解一致，不能留下静默假设。" +
+      "本人的领域与取舍：" + member.roles.map(r => remit[r]).join("、") +
+      "。从零到一的目标先厘清与本人有关的核心轮廓、非目标、关键取舍，再谈接口、数据、异常和验收。" +
+      "跨域项标 OPEN_Q 并指定 targetDomain，同一边界沿用 clauseId 和节点 id。每轮 nodes 保留累计的边界草稿。\n" +
+      "按前沿分轮（Frontier-by-Round）：将当前所有前置条件已定、无需猜测答案的决策一次问完。" +
+      "用 questions 列出 Q1、Q2……，每题有 title、body 和明确的 recommendedAnswer，让回答“是／同意／按推荐”即可采纳。" +
+      "适合选择时给 2–4 个具体 options；同一主题可合并决策以容纳整轮前沿。" +
+      "question 用「❓ **Q1** - **标题**: 正文\n\n➡️ 推荐：推荐答案」展示各题，用空行和 --- 分隔。" +
+      "依赖本轮未决问题的下游分支放入 pendingBranches，绝不提前猜。等待本人答复后重算前沿，" +
+      "只采纳明确答复的题目，单题答案不能代替其他题目的决策。\n" +
+      "只有每个分支都走完、所有决策和事实前提都已厘清时才设 frontierEmpty=true、questions=[]、pendingBranches=[]，" +
+      "并在 question 中总结共识，请本人确认。其他时候 frontierEmpty=false。接受推荐只推进访谈，绝不自动冻结。\n" +
+      (mode === "fast" ? "快速模式优先聚焦最高影响分支，尽量 2–3 轮收束，有未决项就继续。"
+        : "完整模式沿设计树穷尽所有分支，逐轮展开直到 frontierEmpty。"),
     inputPayload: {
       objective: run.objective,
       roles: member.roles,
@@ -89,12 +128,12 @@ export async function interview(
     },
     outputSchema: interviewOutput,
     readOnlyTools,
-    maxTokens: 2200,
+    maxTokens: 6000,
     timeoutMs: 120000
   });
   if (!V.conforms(interviewOutput, result.structuredOutput)) throw invalidState(result.error ?? "访谈未返回有效边界");
   for (const node of result.structuredOutput.nodes) node.supportingAnchors.forEach((a) => assertAnchor(repo, run, a));
-  const exchange = { mode, input, ...result.structuredOutput };
+  const exchange = formatExchange(mode, input, result.structuredOutput);
   return repo.atomic(() => {
     const current = repo.get("runs", run.spaceId, run.id);
     if (

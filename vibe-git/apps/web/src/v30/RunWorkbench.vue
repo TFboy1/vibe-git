@@ -16,6 +16,7 @@ const s = useVNext(),
   me = computed(() => s.data!.member),
   run = computed(() => d.value.run);
 const mine = computed(() => d.value.trees.find((t) => t.ownerMemberId === me.value.id));
+const last = computed(() => d.value.context.exchanges.at(-1));
 const allReady = computed(() => d.value.trees.length === run.value.participantMemberIds.length);
 const signing = computed(() => run.value.status === "AWAITING_SIGNOFF");
 const progress = computed(() => (signing.value ? d.value.spec?.requiredMemberIds ?? [] : run.value.participantMemberIds)
@@ -113,7 +114,7 @@ function anchors(n: V.BoundaryNode, e: Event) {
 function send(text: string) {
   return s.chatTurn("run", text, () => asks.value.length
     ? s.api(s.runBase + "/reply", "POST", { askId: answerId.value, answer: text })
-    : s.grill(text, d.value.context.exchanges.length >= 2 ? "full" : quick.value));
+    : s.grill(text, quick.value));
 }
 const stream = ref<HTMLElement>();
 watch(
@@ -170,13 +171,36 @@ watch(
             }}
           </div>
           <template v-if="!mine">
+            <p v-if="s.sharedCompute" class="vn-compute-hint">本轮可使用队长共享 AI 算力</p>
             <template v-for="(x, i) in d.context.exchanges" :key="i"
               ><div class="vn-bubble user">
                 <small>{{ me.displayName }}</small
                 >{{ x.input }}
               </div>
-              <div class="vn-bubble agent"><small>协作助手</small>{{ x.question }}</div></template
-            >
+              <div class="vn-bubble agent">
+                <small>协作助手 · 第 {{ i + 1 }} 轮</small>
+                <template v-if="x.questions?.length">
+                  <section v-for="q in x.questions" :key="q.id" class="vn-frontier-question">
+                    <h3>{{ q.id }} · {{ q.title }}</h3>
+                    <p>{{ q.body }}</p>
+                    <div v-if="q.options?.length" class="vn-tags" :aria-label="q.id + ' 可选答案'" role="group">
+                      <template v-for="option in q.options" :key="option">
+                        <button v-if="x === last && !x.frontierEmpty" type="button" :disabled="s.busy"
+                          @click="s.act(() => send(q.id + '（' + q.title + '）= ' + option))">{{ option }}</button>
+                        <span v-else>{{ option }}</span>
+                      </template>
+                    </div>
+                    <p class="vn-recommendation">➡️ 推荐：{{ q.recommendedAnswer }}</p>
+                  </section>
+                </template>
+                <template v-else>{{ x.question }}</template>
+                <p v-if="x.pendingBranches?.length" class="vn-pending-branches">待展开分支：{{ x.pendingBranches.join("、") }}</p>
+              </div>
+            </template>
+            <button v-if="last && !last.frontierEmpty" type="button" class="primary" :disabled="s.busy"
+              @click="s.act(() => send(last!.acceptanceText ?? '按本轮推荐继续，请展开下一轮前沿问题。'))">
+              全部接受推荐，进入下一轮 →
+            </button>
             <form
               v-if="d.context.exchanges.length"
               class="vn-panel vn-boundaries"
@@ -184,8 +208,9 @@ watch(
             >
               <header class="vn-head">
                 <h3>我帮你整理了 {{ nodes.length }} 条想法</h3>
-                <button class="primary" :disabled="s.busy || !nodes.length || !!invalidAnchors.size">
-                  确认我的想法
+                <button :class="{ 'primary vn-frontier-confirm': last?.frontierEmpty }"
+                  :disabled="s.busy || !nodes.length || !!invalidAnchors.size">
+                  {{ last?.frontierEmpty ? "设计树已厘清 · 确认我的想法" : "提前确认我的想法" }}
                 </button>
               </header>
               <div v-for="(n, i) in nodes" :key="i" class="vn-boundary">
@@ -357,7 +382,9 @@ watch(
           <summary>我的访谈记录</summary>
           <template v-for="(x, i) in d.context.exchanges" :key="i"
             ><p class="vn-bubble user">{{ x.input }}</p>
-            <p class="vn-bubble agent">{{ x.question }}</p></template
+            <div class="vn-bubble agent"><MarkdownView :text="x.question" />
+              <p v-if="x.pendingBranches?.length" class="vn-pending-branches">待展开分支：{{ x.pendingBranches.join("、") }}</p>
+            </div></template
           >
         </details>
         <details

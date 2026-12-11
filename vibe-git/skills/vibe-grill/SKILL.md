@@ -3,9 +3,36 @@ name: vibe-grill
 description: 在 Vibe-Git Run 中完成基于事实的个人边界访谈、预览与授权提交。
 ---
 
-在 IDE 配置 stdio MCP 命令 `vibe-git mcp`。在客户端环境设置 `VIBE_GIT_HOST`、`VIBE_GIT_SPACE`、`VIBE_GIT_TOKEN`。在工作台「成员与算力 → Runner 连接」取得个人凭证。把本目录复制到 IDE 的 skills 目录即可安装。
+将本目录复制到 IDE 的 skills 目录，配置 stdio MCP 命令 `vibe-git mcp`。客户端环境使用 `VIBE_GIT_HOST`、`VIBE_GIT_SPACE` 和工作台「成员与算力 → 研发本地连接」生成的本人 `VIBE_GIT_TOKEN`。
 
-1. 用 `vibe_run_context(runId)` 读取目标、本人角色和模块、条款、近期 ADR、中心索引与已公开边界。先引用已有答案。只向本人追问影响本领域验收的一项关键未知。
-2. 用原话记录边界、稳定 clauseId、moduleId 与事实锚点。标出 HARD、FLEXIBLE 或 DELEGATED。将其他领域的问题记为 OPEN_Q 并填写 targetDomain。区分推测与事实。
-3. 让本人选择 strict、tiered 或 autonomous_ratify；说明 HARD 的变更需要显式签收。调用 `vibe_grill_prepare`，逐项展示 preview、delegationMode 与摘要。
-4. 收到本人确认后，以原 submission_id 和 sha256 调用 `vibe_grill_submit`，传 confirmed=true。若内容或授权改变，重新 prepare 并确认；网络重试沿用同一张回执。
+## 建立设计树
+
+调用 `vibe_run_context(runId)`，读取议题目标、成员角色、负责模块、现行条款、近期 ADR、中心索引、已公开边界与本人访谈历史。把需求画成设计树，让每项决策连到依赖它的下游决策。从零到一的目标先厘清本人的核心诉求、非目标和关键取舍，再沿确定的方向展开接口、数据、异常和验收条件。
+
+查事实由助手负责。先查工作区代码、文档与索引；在 Host 工具上下文优先用 `query_central_index`、`get_clause`、`get_adr`、`get_grill_node`。引用能支撑判断的事实锚点。环境支持并授权子代理时，可委派独立的只读查证；探索中的事实是未定前提，仅延后依赖它的分支，其余就绪的问题照常提出。只向本人询问需要其决定的取舍。
+
+## 每轮问完当前前沿
+
+Frontier 是所有前置条件已定、可以立即回答的决策。一轮一次列出整个前沿，按 Q1、Q2……编号。每题包含标题、正文和一个明确的推荐答案。若有实际可选方案，列出 2–4 个具体选项。措辞应让本人回答“是”“同意”或“按推荐”即可采纳该题的推荐。
+
+```markdown
+❓ **Q1** - **首批用户**: 是否先向已有账户开放？可选「已有账户」或「全部访客」。
+
+➡️ 推荐：先向已有账户开放，复用现有登录流程。
+
+---
+
+❓ **Q2** - **本轮验收**: 是否以成员能独立提交一次申请作为验收条件？
+
+➡️ 推荐：按一次完整提交验收。
+```
+
+把依赖本轮未知答案的下游问题记入待展开分支，等待本人答复。每轮用已确认的答案重算设计树和前沿；只回答 Q1 时，保留其他未答题；全部接受推荐时，逐题记录所采纳的答案，再展开新前沿。快速模式聚焦最高影响的分支，尽量在 2–3 轮收束；需要时可以继续。完整模式逐轮走遍所有分支。
+
+随访谈累计记录本人原话、节点和父节点、稳定的 `clauseId`、`moduleId` 及事实锚点。边界标为 HARD、FLEXIBLE 或 DELEGATED，跨域问题标 OPEN_Q 并填写 `targetDomain`。让本人选择 strict、tiered 或 autonomous_ratify，说明 HARD 边界变更需要显式签收。
+
+## 前沿清空后确认提交
+
+1. 走完每一条分支，核对待查事实、未答决策与静默假设。前沿为空后展示共识摘要，请本人确认理解一致。采纳某轮推荐仅推进访谈。
+2. 用已核对的 `runId`、`nodes`、`delegationMode`、`attachedDocIds` 调用 `vibe_grill_prepare`。逐项展示返回的 `preview`、授权方式与 `sha256`，请本人确认冻结。
+3. 收到明确确认后，以原 `runId`、`submission_id` 和 `sha256` 调用 `vibe_grill_submit`，传入 `confirmed=true`。内容或授权发生变化时重新 prepare、展示并确认。网络重试沿用同一张回执。

@@ -1,10 +1,12 @@
 import { v30 as V } from "@vibe-git/protocol";
+import { isDeepStrictEqual } from "node:util";
 import { Type as T, type Static } from "@sinclair/typebox";
 import { CentralIndex, semanticQuery, textQuery, treeQuery } from "./index-engine.js";
 import { badRequest, DomainError, forbidden, unavailable } from "../domain/errors.js";
 import { check, now, type Repository } from "./repository.js";
 import type { Vault } from "./vault.js";
 import { LocalCodex } from "./codex-local.js";
+import { hasSharedComputeCandidate, resolveSharedCompute } from "./shared-compute.js";
 
 export type Transport = typeof fetch;
 export class BudgetStop extends Error {
@@ -188,29 +190,30 @@ export class HostCompute {
       maxSteps = req.maxToolSteps ?? 4;
     const spaceId = run?.spaceId ?? req.runId.slice("space:".length);
     const member = this.repo.activeMember(spaceId, memberId);
-    let spec = override ?? member.computeBackend.primary;
-    if (V.isHostCodex(spec)) {
-      if (!V.isHostCodex(member.computeBackend.primary)) throw forbidden("成员未启用本机 Codex");
-      if ((await this.codex.status(memberId)).status !== "available") {
-        if (!member.computeBackend.fallback?.credentialVaultRef) throw unavailable("请先在本机登录 Codex");
-        spec = member.computeBackend.fallback;
-      }
-    }
+    // Manual Runner takeover can select the member's saved BYOK even when automatic fallback is off.
+    if (override && ![member.computeBackend.primary, member.computeBackend.fallback, this.repo.find("byok_configs", spaceId, memberId)]
+      .some(spec => isDeepStrictEqual(spec, override))) throw forbidden("仅可指定本人已配置的算力");
     const history: { call: V.ReadOnlyToolCall; result: unknown }[] = [];
     let remaining = req.maxTokens,
       totalIn = 0,
       totalOut = 0;
     for (;;) {
-      if (run && req.actorRole !== "space_assistant") {
+      const allow = history.length < maxSteps && req.readOnlyTools.length > 0;
+      const compute = override?.kind === "api_key" && override.credentialVaultRef === memberId
+        ? { ownerId: memberId, spec: override, shared: false }
+        : await resolveSharedCompute(this.repo, this, spaceId, memberId, run);
+      // Recheck grants and the configured endpoint after any asynchronous login probe.
+      if (!compute || (compute.shared && !hasSharedComputeCandidate(this.repo, spaceId, memberId, run, compute)))
+        throw unavailable("本回合没有可用算力，请连接个人 AI 或请队长检查共享算力设置");
+      if (run) {
         const current = this.repo.get("runs", spaceId, run.id);
-        if (current.status === "ABORTED" || !current.participantMemberIds.includes(memberId))
+        if ((req.actorRole !== "space_assistant" && current.status === "ABORTED") || !current.participantMemberIds.includes(memberId))
           return { status: "failed", error: "议题已取消或参与人已调整" };
       }
-      const allow = history.length < maxSteps && req.readOnlyTools.length > 0;
       const timeoutMs = deadline - Date.now();
       if (timeoutMs <= 0 || remaining <= 0) return { status: "timeout", error: "工具回合预算已用完" };
       const step = await this.complete(
-        memberId,
+        compute.ownerId,
         spaceId, run,
         {
           ...req,
@@ -224,7 +227,7 @@ export class HostCompute {
           inputPayload: history.length ? { task: req.inputPayload, toolResults: history } : req.inputPayload
         },
         req.turnId,
-        spec
+        compute.spec
       );
       if (step.status !== "completed") return step;
       const usage = step.tokenUsage!;
@@ -293,16 +296,18 @@ export class HostCompute {
     }
   }
   private async complete(
-    memberId: string,
+    ownerId: string,
     spaceId: string, run: V.Run | undefined,
     req: V.ComputeTurnRequest,
     rootId: string,
     spec: V.ComputeBackendSpec
   ): Promise<V.ComputeTurnResult> {
     const local = V.isHostCodex(spec);
-    if (local && !V.isHostCodex(this.repo.activeMember(spaceId, memberId).computeBackend.primary))
-      throw forbidden("成员已切换本机算力");
-    if (!local && (spec.kind !== "api_key" || spec.credentialVaultRef !== memberId)) throw unavailable("成员尚未绑定 BYOK");
+    const owner = this.repo.activeMember(spaceId, ownerId);
+    if (![owner.computeBackend.primary, owner.computeBackend.fallback].some(current => isDeepStrictEqual(current, spec)) &&
+        !(ownerId === req.targetActorMemberId && isDeepStrictEqual(this.repo.find("byok_configs", spaceId, ownerId), spec)))
+      throw forbidden("成员已切换算力配置");
+    if (!local && (spec.kind !== "api_key" || spec.credentialVaultRef !== ownerId)) throw unavailable("成员尚未绑定 BYOK");
     const provider = local ? "codex_local" : spec.provider!,
       model = spec.model ?? "default";
     const system =
@@ -328,7 +333,7 @@ export class HostCompute {
     // Reserve before yielding. Failed/abandoned calls retain their upper bound.
     this.repo.db
       .prepare("INSERT INTO v30_usage VALUES(?,?,?,?,?,?,?,?,?,?)")
-      .run(req.turnId, req.runId, memberId, req.actorRole, provider, model, estimate, limit, "pending", now());
+      .run(req.turnId, req.runId, ownerId, req.actorRole, provider, model, estimate, limit, "pending", now());
     const controller = new AbortController();
     this.pending.set(rootId, { runId: req.runId, controller });
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(timeout)]);
@@ -347,7 +352,7 @@ export class HostCompute {
         output = Math.min(limit, bytes);
         return success(value);
       }
-      const response = await completion(this.transport, spec, this.vault.read(memberId), signal, limit, user, system);
+      const response = await completion(this.transport, spec, this.vault.read(ownerId), signal, limit, user, system);
       if (!response.ok) throw new Error();
       const json = await response.json();
       signal.throwIfAborted();
