@@ -2,11 +2,16 @@
 import { nextTick, ref, watch } from "vue";
 import { v30 as V } from "@vibe-git/protocol";
 import { useVNext } from "./store";
-const s = useVNext(), stream = ref<HTMLElement>(), copied = ref(""), manual = ref("");
+const s = useVNext(), stream = ref<HTMLElement>(), copied = ref(""), manual = ref<{ source: string; url: string }>();
 watch(() => s.replies.length, async () => { await nextTick(); stream.value?.lastElementChild?.scrollIntoView({ block: "nearest" }); });
 async function copy(link: string) {
-  try { await navigator.clipboard.writeText(link); copied.value = link; }
-  catch { manual.value = link; }
+  await s.loadNetwork();
+  const url = new URL("/vnext", s.inviteOrigin);
+  url.hash = new URL(link).hash;
+  manual.value = undefined;
+  copied.value = "";
+  try { await navigator.clipboard.writeText(url.href); copied.value = link; }
+  catch { manual.value = { source: link, url: url.href }; }
 }
 async function save(reply: V.AssistantReply, event: Event) {
   const form = event.currentTarget as HTMLFormElement;
@@ -33,8 +38,11 @@ async function save(reply: V.AssistantReply, event: Event) {
           <button class="primary" :disabled="s.busy" @click="s.act(() => s.assistantAction(r, true))">确认执行</button>
           <button :disabled="s.busy" @click="s.act(() => s.assistantAction(r, false))">取消</button>
         </div>
-        <button v-if="r.inviteUrl" @click="copy(r.inviteUrl)">{{ copied === r.inviteUrl ? '邀请链接已复制' : '复制邀请链接' }}</button>
-        <input v-if="manual && manual === r.inviteUrl" aria-label="手动复制邀请链接" readonly :value="manual" @focus="($event.target as HTMLInputElement).select()" />
+        <template v-if="r.inviteUrl">
+          <button :disabled="s.busy" @click="s.act(() => copy(r.inviteUrl!))">{{ copied === r.inviteUrl ? '邀请链接已复制' : '复制邀请链接' }}</button>
+          <small v-if="s.network" class="vn-invite-badge">{{ s.inviteBadge }}</small>
+          <input v-if="manual?.source === r.inviteUrl" aria-label="手动复制邀请链接" readonly :value="manual.url" @focus="($event.target as HTMLInputElement).select()" />
+        </template>
         <form v-if="r.form" class="vn-setting-form" @submit.prevent="save(r, $event)">
           <label v-for="f in V.assistantForms[r.form]" :key="f.name">{{ f.label }}
             <select v-if="f.options" :name="f.name"><option v-for="o in f.options" :key="o">{{ o }}</option></select>

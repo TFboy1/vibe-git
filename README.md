@@ -1,137 +1,45 @@
-<p align="center"><img src="docs/assets/vibe-git-logo-readme.svg" alt="Vibe-Git logo" width="180" /></p>
+<p align="center"><img src="docs/assets/vibe-git-logo-readme.svg" alt="Vibe-Git" width="150" /></p>
 
-<h1 align="center">Vibe-Git</h1>
-<p align="center"><strong>One repo. Many agents. One intent.</strong><br />给多人 Codex 开发一条可追踪的协作协议。</p>
+# Vibe-Git vNext
 
-<p align="center">
-
-[![Discord](https://img.shields.io/badge/Discord-加入讨论-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/DrqtEjk6)
-[![Skills.sh](https://img.shields.io/badge/Skills.sh-安装%20Skill-00C853?style=for-the-badge&logo=hackthebox&logoColor=white)](https://skills.sh/tfboy1/vibe-git-skill/vibe-git)
-[![爱发电](https://img.shields.io/badge/爱发电-支持项目-FF69B4?style=for-the-badge&logo=buy-me-a-coffee&logoColor=white)](https://www.ifdian.net/item/1a20ed042f0711f1865a52540025c377)
-[![GitHub Stars](https://img.shields.io/github/stars/TFboy1/vibe-git?style=for-the-badge&logo=github&color=yellow)](https://github.com/TFboy1/vibe-git/stargazers)
-[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-☕-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black)](https://www.creem.io/payment/prod_1yc40mIhKwwrc7iqFOG9G2)
-
-</p>
-
-<p align="center">
-
-[![简体中文](https://img.shields.io/badge/简体中文-当前语言-red?style=flat-square)](#)
-[![English](https://img.shields.io/badge/English-README-blue?style=flat-square)](docs/README_EN.md)
-[![日本語](https://img.shields.io/badge/日本語-README-blue?style=flat-square)](docs/README_JA.md)
-[![Français](https://img.shields.io/badge/Français-README-blue?style=flat-square)](docs/README_FR.md)
-[![Deutsch](https://img.shields.io/badge/Deutsch-README-blue?style=flat-square)](docs/README_DE.md)
-
-</p>
-
-<p align="center"><code>CLI-first</code> · <code>Captain-hosted</code> · <code>Git + Codex</code> · <code>v0.20</code></p>
-
-<p align="center"><a href="https://tfboy1.github.io/vibe-git/">文档站</a> · <a href="#快速开始">快速开始</a> · <a href="vibe-git/README.md">使用手册</a> · <a href="vibe-git/CHANGELOG.md">更新日志</a> · <a href="https://github.com/TFboy1/vibe-git/issues">Issues</a></p>
-
----
-
-当前 `codex/frontend-rebuild` 分支已重建 Vue 超敏捷工作台：多人计划 → 冲突裁决 → 可编辑需求 MD → 分工与任务包；开发中的内部 PR 支持批量审核和新版派发。后端、CLI 及 v20 历史房间流程保留，成员同步与执行由 CLI daemon 承担。运行步骤与接口说明见[超敏捷协作](vibe-git/docs/AGILE-WORKFLOW.md)，下文保留历史版本的介绍。
-
-## Git 记录代码，Vibe-Git 记录团队决定
-
-多个 Codex 可以同时写出正确的代码，却可能各自实现了不同的需求。Git 擅长保存分支、提交和 diff；它不会自动告诉团队哪份提案已获确认、冲突由谁裁决、任务按哪个版本开工。
-
-Vibe-Git 在现有 Git 工作区之上管理**提案 → 对齐 → 任务 → 变更审核**。队长托管协作房间，成员在自己的机器上使用 Codex 和 Git。代码仍由 Git 管理，团队决议有了明确的版本和状态。
-
-| 团队需要知道 | Git 中可见 | Vibe-Git 增加 |
-| --- | --- | --- |
-| 要做什么 | 需求文件的修改历史 | 每位成员的当前提案、冻结版本、对齐稿和待裁决问题 |
-| 何时开工 | 分支与提交 | 队长发布任务，负责人显式启动自己的 Codex |
-| 需求变了影响谁 | 代码 diff | 内部需求变更单、逐任务影响证据和队长确认 |
-| 何时算完成 | 最终 commit | Codex 与 Git 状态同步，以及负责人的完成确认 |
-
-## 安装后，一句话开始
-
-安装并加载当前源码随附的 Skill 后，在你的产品项目里对 Codex 说：
-
-> 用 Vibe-Git 帮我们开发一个记账工具。
-
-首次仅选择“偏自动”或“多人工介入”，选择按本机项目保存。偏自动在当前授权范围内整理需求、生成分工并派发；多人工介入会先准备完整结果，在发布前集中确认。以后直接说“继续我的任务”“修改需求”或“现在进展如何”。工作台用于查看进度和人工接管，正常协作不要求打开网页。
-
-加入已有团队时把队长邀请交给 Codex；已有连接和未完成流程优先恢复。缺少 AI 登录或关键需求时，Codex 会明确说明需要补充什么。派发给离线成员不代表成员已经开工。
-
-可用自然语言更改偏好，也可在设置中修改。高级命令：
-
-```powershell
-vibe-git preference show
-vibe-git preference set automatic
-vibe-git preference set assisted
-vibe-git compute status
-```
-
-本功能以当前源码构建的 CLI 与仓库随附 Skill 为准；若已发布包或独立 Skill 仓库尚未同步，请勿认为旧版本已具备这些能力。
+团队在飞书或网页里说清需求，各自的 AI 根据代码仓和文档核对分歧。需要人拍板时，负责人收到决策卡。所有人签收同一份规范原文，开发 Agent 据此领取任务、回报 Git 变更和验证结果。
 
 ## 快速开始
 
-新版工作台需要 **Node.js 24+、Git**，协作分析可选择 Codex 或自定义 API。当前 npm `0.20.0` 仍是旧流程；体验新版请构建 `codex/frontend-rebuild` 源码，并按[完整安装教程](https://tfboy1.github.io/vibe-git/guide/install.html)检查能力：
+源码运行需要 Node.js 24+ 和 Git。从仓库根目录进入应用目录，一条命令安装依赖、构建并启动 Host。
 
-```powershell
-git clone --branch codex/frontend-rebuild --recurse-submodules https://github.com/TFboy1/vibe-git.git
-cd vibe-git/vibe-git
-npm.cmd ci
-npm.cmd run build
-npm.cmd link
-vibe-git --help
+```sh
+cd vibe-git
+npm run start:vnext
 ```
 
-确认帮助包含“超敏捷主线”后，在自己的产品工作区安装并加载 Skill：
+打开本机工作区即可创建空间。已经装好本分支 CLI 的用户可直接运行 `vibe-git start` 或 `vibe-git open`。使用 Docker 时，在同一目录运行 `docker compose up -d`。[打开本机工作区](http://localhost:8787/vnext)
 
-```powershell
-npx.cmd skills add TFboy1/vibe-git-skill --skill vibe-git
-```
+### 约 30 秒接入飞书
 
-队长进入**自己的项目 Git 工作区**，启动房间并复制命令输出中的成员加入链接：
+运行 `vibe-git feishu setup`，或在网页引导中选择「在飞书里用」并生成二维码。用飞书扫码确认后，Host 自动保存应用凭证、连接机器人，机器人会发来第一条私聊。实际用时取决于扫码和租户审批。
 
-```powershell
-vibe-git host start
-vibe-git open
-```
+### 直接从网页对话开始
 
-成员进入**各自的项目 Git 工作区**，运行队长给出的加入命令并打开工作台。可以只接任务，也可以按需提交一份 UTF-8 Markdown 想法：
+1. 在使用引导选「不用飞书，直接网页 / 本地用」，填名字创建空间。侧栏的「邀请队友」会复制适合当前网络的地址。同 Wi-Fi 可使用局域网链接，跨网络可在设置开启 Cloudflare 临时公网链接。
+2. 在 Host 电脑点「使用 OpenAI OAuth 登录」连接本机 Codex，或用自己的 API Key（BYOK）测试连接。成员可以先跳过 AI 配置，发送 `/help` 查看设置，发送 `/status` 查看进度。
+3. 在聊天框写下一个目标，例如「给登录加上自动续期，老用户不能掉线」。团队确认各自的要求后启动协商。手机打开飞书待办链接也能阅读决策卡、签收原文。
 
-```powershell
-vibe-git connect "https://xxxx.trycloudflare.com/join/xxxxx"
-vibe-git open
-# 可选：补充自己的想法
-vibe-git plan submit .\proposal.md
-```
+## 从共同规范到代码交付
 
-队长在“设置”配置协作算力，在“需求”简述目标或导入已有文档。AI 用选择题补齐关键需求，队长审核需求与分工后一次发布。无需收齐所有人的计划。成员在“任务”复制具体指令给现有开发 AI，Skill 同步 `task inbox` 并通过 `task report` 汇报实际结果。完整步骤见[新版使用文档](https://tfboy1.github.io/vibe-git/guide.html)。加入链接含注册密钥，只交给预期成员；下方工作流表保留历史流程说明。
+| 团队需要做的事 | vNext 中的操作 |
+| --- | --- |
+| 核对已有实现 | 在「代码仓与文档」连接前后端双仓并上传 PRD。检索增强生成（RAG）可引用具体 Git 提交、文件行号和文档章节。 |
+| 处理分歧 | 在聊天里选择方案、共签或提交折中方案。进入微对齐时，5 分钟简报汇总待决问题和边界。 |
+| 确认同一份内容 | 规范与架构决策记录（ADR）支持 Markdown 排版。「查看纯文本原文」可逐字核对签收文本，冻结后可导出到 Git。 |
+| 接入开发 Agent | `vibe-git mcp` 提供 9 个 MCP 工具，覆盖上下文、访谈回执、个人待办、规范、任务领取、阻塞和交付验证。 |
 
-## 工作流
+安装本分支 CLI、连接成员算力及部署方式见[使用手册](vibe-git/README.md)。完整协作流程与浏览器截图见[端到端验证记录](evidence/v30-e2e-report.md)。
 
-| 阶段 | 操作 | 保留下来的结果 |
-| --- | --- | --- |
-| **PLAN** | 成员 `plan submit <文件.md>` | 每人一份当前提案；更新形成新版本，团队可查看 |
-| **ALIGN** | 队长 `align start`，裁决后 `tasks publish` | 冻结的提案集合、对齐稿、冲突选择与任务 |
-| **BUILD** | 负责人 `task pull`、`task start`、`task sync`、`task done` | 明确的开工动作、Git/Codex 状态与完成确认 |
-| **CHANGE** | 成员 `pr submit`，队长 `review apply` 或 `review reject` | 需求变更、影响证据和应用决定 |
+## 历史 v0.20 房间
 
-任务发布不会自动启动所有 Codex；Codex 结束也不会自动把任务标为完成。`pr submit` 创建的是 **Vibe-Git 内部需求变更单**，不会创建 GitHub Pull Request。
+已有需求、阶段或任务的 Host 会保留「旧版工作台」入口。空间管理员可在「更多与设置 → 通知与团队治理 → 旧版归档」导入只读快照。[历史房间说明](docs/guide/legacy.md) · [历史 CLI 手册](https://github.com/TFboy1/vibe-git/blob/624a01b8bdbd85a60d2446a58f0eeea6f21b91f3/vibe-git/README.md)
 
-## 运行方式
+[更新日志](vibe-git/CHANGELOG.md) · [Issues](https://github.com/TFboy1/vibe-git/issues) · [Discord](https://discord.gg/DrqtEjk6) · [Codex Skill](https://skills.sh/tfboy1/vibe-git-skill/vibe-git) · [爱发电](https://www.ifdian.net/item/1a20ed042f0711f1865a52540025c377) · [Buy Me a Coffee](https://www.creem.io/payment/prod_1yc40mIhKwwrc7iqFOG9G2)
 
-```text
-队长电脑：Git 工作区 + Codex + Vibe-Git CLI
-                         │
-                         └── Host + SQLite + Web 房间
-                                        ▲
-                            Cloudflare Quick Tunnel
-                                        │
-成员电脑：各自的 Git 工作区 + Codex + Vibe-Git CLI
-```
-
-每位成员保留自己的 Git 工作区和日常 Codex 配置。专用审核池的凭据保存在各节点本机；Host 接收协作状态和受限证据，不接收成员的日常 Codex 凭据、完整聊天正文或工具记录。网页集中展示提案、对齐、任务和审核状态，并支持部分提案与排期操作。
-
-## 文档与当前状态
-
-- [使用手册](vibe-git/README.md)：完整 CLI 命令、队长与成员流程、数据边界。
-- [Codex Skill](https://github.com/TFboy1/vibe-git-skill)：独立发布、可通过 `npx skills add TFboy1/vibe-git-skill --skill vibe-git` 安装；主项目中的 `.agents/skills/vibe-git` 以 Git submodule 绑定。
-- [更新日志](vibe-git/CHANGELOG.md)：0.20 的界面、提案和排期更新。
-- [Issues](https://github.com/TFboy1/vibe-git/issues)：反馈问题与使用体验。
-
-当前版本为 **0.20**。Cloudflare Quick Tunnel 使用临时地址；真实跨设备房间和公网 Host 仍需在目标环境联调。仓库根目录保留的 [AgentGit M0 交接](M0-HANDOFF.md)与[验证记录](M0-VALIDATION.md)属于历史快照，不是当前版本的安装步骤。
+[English](docs/README_EN.md) · [日本語](docs/README_JA.md) · [Français](docs/README_FR.md) · [Deutsch](docs/README_DE.md)

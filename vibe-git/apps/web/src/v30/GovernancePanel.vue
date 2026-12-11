@@ -224,9 +224,10 @@ const percent = (v: number) => (v * 100).toFixed(1) + "%";
         </select></label
       >
     </section>
-    <section class="vn-panel">
-      <h2>v0.20 只读归档</h2>
-      <form v-if="admin" @submit.prevent="s.act(migrate)">
+    <section v-if="s.hasLegacyV20 || archives.length" class="vn-panel">
+      <h2>旧版归档</h2>
+      <RouterLink v-if="s.hasLegacyV20" to="/">打开 v0.20 工作台 ↗</RouterLink>
+      <form v-if="admin && s.hasLegacyV20" @submit.prevent="s.act(migrate)">
         <label>源房间队长凭证<input type="password" required autocomplete="off" v-model="captain" /></label>
         <button :disabled="s.busy">创建房间快照</button>
       </form>

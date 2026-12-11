@@ -14,6 +14,7 @@ import GovernancePanel from "./GovernancePanel.vue";
 import RunWorkbench from "./RunWorkbench.vue";
 import RunMenu from "./RunMenu.vue";
 import KnowledgePanel from "./KnowledgePanel.vue";
+import MarkdownView from "./MarkdownView.vue";
 import "./vnext.css";
 const s = useVNext(),
   initialInvite = new URLSearchParams(location.hash.slice(1));
@@ -36,6 +37,22 @@ const credential = ref(""),
 const settings = ref<HTMLDialogElement>(),
   settingsOpen = ref(false),
   section = ref<"member" | "knowledge" | "ledger" | "governance">("member");
+const viewport = window.matchMedia("(width < 768px)");
+const narrow = ref(viewport.matches), sidebar = ref<HTMLElement>(), sidebarOpen = ref(false);
+function closeSidebar() {
+  if (sidebar.value instanceof HTMLDialogElement && sidebar.value.open) sidebar.value.close();
+  sidebarOpen.value = false;
+}
+function openSidebar() {
+  if (sidebar.value instanceof HTMLDialogElement) {
+    sidebar.value.showModal();
+    sidebarOpen.value = true;
+  }
+}
+function resizeSidebar() {
+  closeSidebar();
+  narrow.value = viewport.matches;
+}
 const settingsSections = {
   member: "我的资料与 AI 算力",
   knowledge: "代码仓与文档",
@@ -101,19 +118,25 @@ watch(
     });
   }
 );
+watch(() => s.inviteOrigin, () => { invitation.value = ""; copied.value = false; });
 onMounted(async () => {
+  viewport.addEventListener("change", resizeSidebar);
   await s.act(() => s.init());
   ready.value = true;
 });
 onBeforeUnmount(() => {
+  viewport.removeEventListener("change", resizeSidebar);
   clearTimeout(feedbackTimer);
   s.stop();
 });
 function openSettings() {
+  closeSidebar();
   settingsOpen.value = true;
   settings.value?.showModal();
+  void s.loadNetwork().catch(s.fail);
 }
 function openSetup() {
+  closeSidebar();
   fromInvite.value = false;
   setup.value = true;
   joining.value = false;
@@ -152,8 +175,9 @@ async function enroll() {
   if (guide.value !== "feishu") guidePath("");
 }
 async function copyInvite() {
+  await s.loadNetwork();
   const { invite } = await s.api<{ invite: string }>(s.base + "/invites", "POST");
-  const url = new URL(location.pathname, location.origin);
+  const url = new URL("/vnext", s.inviteOrigin);
   url.hash = new URLSearchParams({ space: s.spaceId, invite }).toString();
   try {
     await navigator.clipboard.writeText(url.href);
@@ -170,6 +194,7 @@ async function copyInvite() {
   }, 3500);
 }
 async function pickRun(id: string) {
+  closeSidebar();
   retry.value = "";
   showOwnership.value = "";
   if (s.runId !== id) await s.selectRun(id);
@@ -237,6 +262,7 @@ const topics = computed(() => {
 </script>
 <template>
   <section class="vnext">
+    <Teleport to="#vn-legacy-entry" v-if="s.hasLegacyV20"><RouterLink class="vn-legacy" to="/">旧版工作台 ↗</RouterLink></Teleport>
     <p v-if="s.error && !settingsOpen" class="vn-error" role="alert">
       {{ s.error }} <button @click="s.error = ''">关闭</button>
     </p>
@@ -289,13 +315,18 @@ const topics = computed(() => {
       <div v-if="s.toast" class="vn-live-toast" role="status"><Icon name="bell" :size="16" />
         <button @click="s.act(() => openNotice(s.toast!))">{{ s.toast.text }}</button><button aria-label="关闭通知提示" @click="s.toast = undefined">×</button>
       </div>
-      <aside class="vn-sidebar">
+      <Teleport v-if="narrow" to="#vn-navigation"><button type="button" class="vn-menu-toggle"
+        aria-controls="vn-sidebar" aria-haspopup="dialog" :aria-expanded="sidebarOpen" @click="openSidebar">☰ 议题与成员</button></Teleport>
+      <component :is="narrow ? 'dialog' : 'aside'" ref="sidebar" id="vn-sidebar" class="vn-sidebar" aria-label="议题与成员"
+        @close="sidebarOpen = false" @click="$event.target === sidebar && closeSidebar()">
+        <div class="vn-sidebar-body">
+        <button v-if="narrow" class="vn-sidebar-close" aria-label="关闭议题与成员" @click="closeSidebar"><Icon name="close" /></button>
         <div class="vn-space">
           <span class="vn-space-icon"><Icon name="room" /></span
           ><select
             aria-label="切换空间"
             :value="s.spaceId"
-            @change="s.act(() => s.enter(($event.target as HTMLSelectElement).value))"
+            @change="closeSidebar(); s.act(() => s.enter(($event.target as HTMLSelectElement).value))"
           >
             <option v-for="x in s.spaces" :value="x.id">{{ x.name }}</option></select
           ><button aria-label="新建或加入空间" title="新建或加入空间" @click="openSetup">
@@ -335,9 +366,10 @@ const topics = computed(() => {
               :title="s.onlineIds.includes(m.id) ? '在线' : '离线'"
             ></i>
           </div>
-          <button class="vn-invite" :disabled="s.busy" @click="s.act(copyInvite)">
+          <button class="vn-invite" :disabled="s.busy || !s.data.canEditRoles" @click="s.act(copyInvite)">
             <Icon name="copy" :size="15" />{{ copied ? "邀请链接已复制" : "邀请队友（复制链接）" }}
           </button>
+          <small v-if="s.network" class="vn-invite-badge">{{ s.inviteBadge }}</small>
           <input
             v-if="invitation"
             id="vn-invite"
@@ -347,9 +379,10 @@ const topics = computed(() => {
             @focus="($event.target as HTMLInputElement).select()"
           />
         </section>
-        <button class="vn-settings-btn" @click="guidePath('choice')"><Icon name="book" />使用引导 / 飞书接入</button>
+        <button class="vn-settings-btn" @click="closeSidebar(); guidePath('choice')"><Icon name="book" />使用引导 / 飞书接入</button>
         <button class="vn-settings-btn" @click="openSettings"><Icon name="settings" />更多与设置</button>
-      </aside>
+        </div>
+      </component>
       <section class="vn-chat" aria-label="协作对话">
         <button v-if="!connected" class="vn-ai-pill" @click="openAi">未连接 AI · 去连接 →</button>
         <div v-if="todos.length" class="vn-todo">
@@ -534,7 +567,7 @@ const topics = computed(() => {
               <article v-for="c in s.data.clauses.filter((c) => c.status === 'ACTIVE')">
                 <strong>{{ c.title }}</strong
                 ><small>{{ c.moduleId }} · 第 {{ c.revision }} 版</small>
-                <p class="vn-verbatim">{{ c.canonicalText }}</p>
+                <MarkdownView :text="c.canonicalText" />
                 <a v-for="id in c.historyDecisionIds" :href="'#' + id">{{ id }} </a>
               </article>
             </section>
@@ -543,11 +576,11 @@ const topics = computed(() => {
               <p v-if="!s.data.ledger.length">暂无决议。</p>
               <article v-for="a in [...s.data.ledger].reverse()" :id="a.id">
                 <strong>{{ a.id }} · {{ a.title }}</strong>
-                <p class="vn-verbatim">{{ a.decision }}</p>
+                <MarkdownView :text="a.decision" />
                 <small>{{ a.rationale }} · {{ a.decidedByMemberIds.map(s.name).join("、") }}</small>
                 <details>
                   <summary>理由与来源</summary>
-                  <p>{{ a.context }}</p>
+                  <MarkdownView :text="a.context" />
                   <p v-for="r in a.rejectedAlternatives">舍弃 {{ r.option }} · {{ r.reason }}</p>
                   <p>{{ a.revisitCondition }}</p>
                   <p v-for="e in a.evidenceAnchors" :title="JSON.stringify(e)">{{ anchorLabel(e) }}</p>

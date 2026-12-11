@@ -111,6 +111,48 @@ async function shot(page, file, target) {
   assert.equal(buffer.readUInt32BE(20), 900);
   assert.ok(buffer.length > 20000, "Blank screenshot: " + file);
 }
+async function checkMobile(page, capture = false) {
+  await page.setViewportSize({ width: 390, height: 844 });
+  try {
+    const menu = btn(page, "☰ 议题与成员"), drawer = page.locator("dialog.vn-sidebar");
+    await visible(menu);
+    assert.ok((await menu.boundingBox()).height >= 40);
+    assert.ok((await btn(page.locator(".vn-composer"), "发送").boundingBox()).height >= 40);
+    const checkWidth = async () => {
+      const overflow = await page.evaluate(() => [document.documentElement, ...document.querySelectorAll(
+        ".vn-chat,.vn-scroll,.vn-thread,.vn-panel,.vn-bubble,.vn-composer,.vn-sidebar[open]"
+      )].filter(el => el.clientWidth && el.scrollWidth > el.clientWidth).map(el => ({
+        element: el.className || el.tagName, width: el.clientWidth, content: el.scrollWidth
+      })));
+      assert.deepEqual(overflow, [], "390×844 横向溢出");
+    };
+    await checkWidth();
+    assert.equal(await drawer.isVisible(), false);
+    if (capture) {
+      await menu.click();
+      await visible(drawer.getByRole("navigation", { name: "协作议题" }));
+      assert.ok(await drawer.evaluate(el => el.matches(":modal") && el.contains(document.activeElement)));
+      await checkWidth();
+      await page.mouse.click(386, 230);
+      await drawer.waitFor({ state: "hidden" });
+      assert.equal(await menu.getAttribute("aria-expanded"), "false");
+      await menu.click();
+      await page.keyboard.press("Escape");
+      await drawer.waitFor({ state: "hidden" });
+      assert.ok(await menu.evaluate(el => el === document.activeElement));
+      await page.locator(".vn-live-toast").waitFor({ state: "hidden" });
+      await page.locator(".vn-topic-head h2").click();
+      await page.evaluate(() => document.fonts.ready);
+      const image = await page.screenshot({ path: join(shots, "13-mobile-vnext.png"), animations: "disabled" });
+      assert.deepEqual([image.readUInt32BE(16), image.readUInt32BE(20)], [390, 844]);
+      assert.ok(image.length > 12000);
+      out("390×844 真实聊天及输入区横向溢出 0，移动抽屉可点击遮罩或按 Escape 关闭并还原焦点");
+    }
+  } finally {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await visible(page.locator("aside.vn-sidebar"));
+  }
+}
 async function walkthrough() {
   await mkdir(shots);
   const repos = await repositories(root), fx = await fixtureServers(repos.anchors, cleanup);
@@ -122,17 +164,20 @@ async function walkthrough() {
   secrets.push(fsBot.secret);
   await mkdir(env.CODEX_HOME, { recursive: true });
   await writeFile(join(env.CODEX_HOME, "config.toml"), 'model = "host-codex-fixture"\n[profiles.other]\nmodel = "other-model"\n', "utf8");
-  const host = start(["--import",new URL("./vnext-e2e-fixtures.mjs", import.meta.url).href,join(project, "apps/host/dist/index.js")], project, {
-    E2E_FEISHU_ORIGIN: fsBot.origin,
-    E2E_HOST_CODEX: "1", CODEX_BIN: fileURLToPath(new URL("./vnext-e2e-fixtures.mjs", import.meta.url)),
-    E2E_LLM: fx.llm, HOST: "127.0.0.1", PORT: new URL(origin).port, VIBE_GIT_DATA_DIR: join(root, "host"),
-    VIBE_GIT_LOCAL_GIT_ROOT: repos.repos, VIBE_GIT_PUBLIC_ORIGIN: origin, VIBE_GIT_IM_LOCAL_ORIGIN: fx.im,
-    VIBE_GIT_IM_WINDOW_MS: String(imWindowMs)
-  });
-  await until(async () => {
-    if (host.p.exitCode !== null) throw Error("Host startup: " + host.log());
-    return fetch(origin + "/health").then(r => r.json()).then(r => r.pid === host.p.pid).catch(() => false);
-  }, "Host /health");
+  async function startHost(publicOrigin) {
+    const host = start(["--import",new URL("./vnext-e2e-fixtures.mjs", import.meta.url).href,join(project, "apps/host/dist/index.js")], project, {
+      E2E_FEISHU_ORIGIN: fsBot.origin,
+      E2E_HOST_CODEX: "1", CODEX_BIN: fileURLToPath(new URL("./vnext-e2e-fixtures.mjs", import.meta.url)),
+      E2E_LLM: fx.llm, HOST: "127.0.0.1", PORT: new URL(origin).port, VIBE_GIT_DATA_DIR: join(root, publicOrigin ? "host" : "lan-host"),
+      VIBE_GIT_LOCAL_GIT_ROOT: repos.repos, ...(publicOrigin ? { VIBE_GIT_PUBLIC_ORIGIN: publicOrigin } : {}), VIBE_GIT_IM_LOCAL_ORIGIN: fx.im,
+      VIBE_GIT_IM_WINDOW_MS: String(imWindowMs)
+    });
+    await until(async () => {
+      if (host.p.exitCode !== null) throw Error("Host startup: " + host.log());
+      return fetch(origin + "/health").then(r => r.json()).then(r => r.pid === host.p.pid).catch(() => false);
+    }, "Host /health");
+    return host;
+  }
   const executablePath = process.env.CHROME_PATH ?? (process.platform === "win32"
     ? "C:/Program Files/Google/Chrome/Application/chrome.exe" : process.platform === "darwin"
       ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : "/usr/bin/google-chrome");
@@ -193,6 +238,25 @@ async function walkthrough() {
     assert.deepEqual(member.computeBackend, { primary: { kind: "codex_local", model: "host-codex-fixture", localRunnerNodeId: "host-local-codex" } });
     await visible(label(p,"对话消息"));
     assert.equal(await p.locator(".ai-setup,.vn-connect,.vn-ai-pill").count(), 0);
+    const list = await (await p.request.get(origin + "/api/v30/spaces")).json();
+    assert.equal(list.hasLegacyV20, false);
+    assert.equal(await p.getByRole("link", { name: "旧版工作台 ↗" }).count(), 0);
+    const networkPath = "/api/v30/spaces/" + enrolled.space.id + "/network";
+    const network = await (await p.request.get(origin + networkPath)).json();
+    assert.equal(network.publicOrigin, null);
+    // Offline CI can still exercise the browser's LAN selection with an isolated interface fixture.
+    if (!network.lanOrigins.length) {
+      network.lanOrigins.push("http://192.0.2.20:" + new URL(origin).port);
+      await p.route(origin + networkPath, route => route.fulfill({ json: network }), { times: 1 });
+    }
+    const issued = await mutate(p, btn(p,"邀请队友（复制链接）"), "/invites");
+    await visible(p.getByText("局域网链接 · 同 Wi-Fi 队友可直接打开", { exact: true }));
+    await visible(btn(p, "邀请链接已复制"));
+    const link = new URL(await p.evaluate(() => navigator.clipboard.readText()));
+    assert.equal(link.origin, network.lanOrigins[0]);
+    assert.equal(link.pathname, "/vnext");
+    assert.deepEqual(Object.fromEntries(new URLSearchParams(link.hash.slice(1))), { space: enrolled.space.id, invite: issued.invite });
+    out("空旧房间隐藏旧版入口；未配置公网域名时，复制的 Web 邀请使用第一条局域网地址");
     await label(p,"对话消息").fill("本机订阅协作");
     const [exchange] = await Promise.all([
       checkPending(p, "本机订阅协作", "/runs", () => mutate(p,btn(p,"发送"),"/grill")),
@@ -234,10 +298,21 @@ async function walkthrough() {
     const switched = await mutate(p,btn(p,"使用本机 Codex"),"/codex/activate");
     assert.equal(switched.computeBackend.primary.localRunnerNodeId, "host-local-codex");
     assert.deepEqual(switched.computeBackend.fallback, byok.member.computeBackend.primary);
+    const legacyDb = new DatabaseSync(join(root, "lan-host/workspace.db"));
+    try { legacyDb.prepare("UPDATE meta SET value=? WHERE key='v20_requirement_markdown'").run("已有团队需求"); }
+    finally { legacyDb.close(); }
+    await p.reload();
+    await visible(p.getByRole("link", { name: "旧版工作台 ↗" }));
+    await settings(p, "通知与团队治理");
+    await visible(panel(p, "旧版归档").getByRole("link", { name: "打开 v0.20 工作台 ↗" }));
+    out("已有旧版需求的 Host 在顶部和治理页提供归档入口");
     await p.context().close();
     out("独立 AI 配置页、设备码复制与授权轮询、本机默认模型、零密钥零 Runner 的访谈与协商");
   }
+  const lanHost = await startHost();
   await verifyCodex();
+  assert.equal(await lanHost.stop(), 0);
+  await startHost(origin);
   const users = {};
   let invite, space;
   for (const person of people) {
@@ -318,6 +393,7 @@ async function walkthrough() {
         return value && new URLSearchParams(new URL(value).hash.slice(1)).get("invite")===result.invite && value;
       },"copied invite");
       assert.equal(new URL(invite).origin,origin);
+      await visible(p.getByText("团队链接 · 使用已配置地址", {exact:true}));
     }
   }
   const { pm, design, frontend: fe, backend: be } = users;
@@ -344,6 +420,7 @@ async function walkthrough() {
   await visible(p.getByRole("heading",{name:"空间设置指南"}));
   const inviteReply = await chat(p, "/invite");
   await btn(p, "复制邀请链接").click();
+  await visible(btn(p.locator(".vn-assistant"), "邀请链接已复制"));
   assert.equal(await p.evaluate(()=>navigator.clipboard.readText()), inviteReply.inviteUrl);
   await btn(p,"返回议题").click();
   assert.equal((await get()).runs.length, 0);
@@ -441,6 +518,7 @@ async function walkthrough() {
       assert.equal(await u.p.getByLabel("节点 ID",{exact:true}).first().isVisible(),false);
       if (members.length === all.length && u === pm) {
         await shot(p, "01-space-members", p.locator(".vn-thread").first());
+        await checkMobile(p, true);
       }
       if (u.mode!=="tiered") {
         await expand(u.p,"补充想法与本轮授权");
@@ -537,7 +615,7 @@ async function walkthrough() {
   const ux = state.cards.find(c => c.category === "experience"), api = state.cards.find(c => c.category === "contract");
   assert.equal(state.cards.length, 2);
   const card = (u, c = ux) => u.p.locator("#vn-decision-" + c.id);
-  const designCard = card(design), finalText = "续期结果在 2 秒内行内提示，失败后显示重试入口。";
+  const designCard = card(design), finalText = "### 续期反馈\n\n- 续期结果在 `2 秒`内行内提示。\n- 失败后显示重试入口。";
   await designCard.getByText("原始证据", { exact: true }).click();
   for (const a of repos.anchors) {
     const caption = a.kind === "doc" ? "session-prd · 第 1 版 · sec1.1" : a.repoId + " · src/session.ts 第 " + a.startLine + " 行";
@@ -556,6 +634,7 @@ async function walkthrough() {
   await label(designCard, "我的折中方案").fill(finalText);
   assert.equal((await mutate(design.p, btn(designCard, "检查方案歧义"), "/custom")).customOptionD.checkStatus, "clear");
   await shot(design.p, "04-decision-card", designCard);
+  await checkMobile(design.p);
   await mutate(design.p, btn(designCard, "确认方案 D 并通知影响方"), "/decision");
   async function decide(u, c, button, reason) {
     if (reason) {
@@ -569,7 +648,8 @@ async function walkthrough() {
   const bounced = await decide(fe, ux, "驳回并说明理由", "还需对齐重试入口。");
   assert.equal(bounced.asyncBounceCount, 2);
   assert.equal(bounced.status, "MICRO_SYNC_RECOMMENDED");
-  await visible(card(pm).locator("pre").filter({ hasText: "5分钟微对齐简报" }));
+  await visible(card(pm).getByRole("heading", { name: "《5分钟微对齐简报》" }));
+  await visible(card(pm).locator(".vn-markdown li").first());
   await label(card(pm), "讨论后的共识").fill(finalText);
   await decide(pm, ux, "回录共识", "三方确认反馈与重试行为。");
   await decide(design, ux, "同意并共签");
@@ -578,16 +658,23 @@ async function walkthrough() {
   await decide(fe, api, "同意并共签");
   const spec = u => panel(u.p, "最终共识确认单");
   for (const u of all) await visible(spec(u));
-  const canon = u => spec(u).locator("article > p.vn-verbatim").allTextContents();
-  const canonical = await canon(pm);
+  const canonical = (await detail()).spec.clauses.map(c => c.canonicalText);
+  const canon = u => spec(u).locator("article > pre.vn-verbatim").allTextContents();
   assert.ok(canonical.includes(finalText));
-  assert.deepEqual(await canon(be), canonical);
+  for (const u of all) {
+    await visible(spec(u).getByRole("heading", { name: "续期反馈" }));
+    await visible(spec(u).locator("li code").getByText("2 秒", { exact: true }));
+    await btn(spec(u), "查看纯文本原文").click();
+    assert.deepEqual(await canon(u), canonical);
+  }
+  await checkMobile(be.p);
   const before = await spec(be).locator(".vn-relevant").count();
   assert.ok(before > 0);
   await label(spec(be), "高亮与我相关").uncheck();
   assert.equal(await spec(be).locator(".vn-relevant").count(), 0);
   assert.deepEqual(await canon(be), canonical);
   await label(spec(be), "高亮与我相关").check();
+  for (const u of all) await btn(spec(u), "返回排版视图").click();
   await visible(spec(design).locator(".vn-diff").filter({ hasText: "我的原边界 · 偏好" }));
   for (const [u, side] of [[be, "我交付"], [fe, "我依赖"]]) {
     const checklist = spec(u).locator(".vn-contracts > div").filter({ hasText: side });
@@ -611,7 +698,9 @@ async function walkthrough() {
   assert.ok(ledger.length && ledger.every(a => files.includes("docs/decisions/" + a.id + ".md")));
   await settings(p,"生效规范与历史决议");
   const adr = ledger.find(a => a.decision === finalText);
-  await visible(p.locator("#" + adr.id).getByText(finalText, { exact: true }));
+  await visible(p.locator("#" + adr.id).getByRole("heading", { name: "续期反馈" }));
+  await visible(panel(p, "生效规范").locator("li code").getByText("2 秒", { exact: true }));
+  out("Markdown 条款、ADR 与微对齐简报按结构显示；四名成员切换纯文本后均与 Host 原文逐字符相同");
   out("方案 D 歧义检查、两次反提与微对齐、规范原文、Give/Get、四人签收、ADR 及 Git 导出");
   console.log("  " + ledger.length + " ADR · docs/vibe-git-spec " + firstCommit);
 
@@ -988,7 +1077,7 @@ async function walkthrough() {
   assert.deepEqual(problems, []);
   assert.equal(await mcp.stop(), 0);
   await cp(shots, resolve(project, "../evidence/v30-e2e-screenshots"), { recursive: true });
-  out("Chrome " + browser.version() + "：12 张 1440×900 截图，console.error / pageerror / HTTP 5xx 均为 0");
+  out("Chrome " + browser.version() + "：12 张 1440×900 截图、1 张 390×844 截图，console.error / pageerror / HTTP 5xx 均为 0");
 }
 
 try {

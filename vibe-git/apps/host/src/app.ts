@@ -103,7 +103,7 @@ export async function buildApp(options: BuildAppOptions = {}) {
   try {
     await app.register(async scope => registerV30(scope, new V30Repository(storage.db,dataDir,storage.kind),
       dataDir, options.v30Transport, options.v30Embedding, options.v30Im, db, options.v30FeishuWsFactory,
-      options.v30FeishuRegisterApp, options.v30Codex), { prefix: "/api/v30" });
+      options.v30FeishuRegisterApp, options.v30Codex, cloudflareManager), { prefix: "/api/v30" });
   } catch(error) {await app.close();throw error}
   await app.register(async scope => registerV20Routes(scope, service, cloudflareManager));
   if (options.staticDir) await registerStatic(app, options.staticDir);

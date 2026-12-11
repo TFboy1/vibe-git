@@ -79,13 +79,14 @@ export class SpaceAssistant {
         + (signs ? " · " + signs.count + "，" + signs.detail : " · 尚未开始签收");
     }).join("\n\n") || "当前没有进行中的议题。" };
   }
-  private invite(m: V.Member, origin?: string): V.AssistantReply {
+  private async invite(m: V.Member, getOrigin?: () => Promise<string>): Promise<V.AssistantReply> {
+    const url = new URL("/vnext", getOrigin ? await getOrigin() : this.gateway.origin);
+    m = this.repo.activeMember(m.spaceId, m.id);
     authorize(this.repo, m, "POST", "/invites", {});
-    const url = new URL("/vnext", origin ?? this.gateway.origin);
     url.hash = new URLSearchParams({ space: m.spaceId, invite: this.repo.issue(m.spaceId, null) }).toString();
     return { text: "邀请链接已生成，可以发给要加入空间的队友。", inviteUrl: url.href };
   }
-  async message(actor: V.Member, input: Static<typeof assistantInput>, origin?: string, verifyBinding?: () => void): Promise<V.AssistantReply> {
+  async message(actor: V.Member, input: Static<typeof assistantInput>, getOrigin?: () => Promise<string>, verifyBinding?: () => void): Promise<V.AssistantReply> {
     const m = this.repo.activeMember(actor.spaceId, actor.id), space = m.spaceId;
     const message = input.message.trim().replace(/^\/(?:config|assistant)(?:\s+|$)/i, "").trim();
     if (input.confirmToken) {
@@ -95,7 +96,7 @@ export class SpaceAssistant {
     const command = V.assistantCommand(message);
     if (command === "help" || !message) return this.help(m);
     if (command === "status") return this.progress(m);
-    if (command === "invite") return this.invite(m, origin);
+    if (command === "invite") return this.invite(m, getOrigin);
     if (containsSecret(message)) return { text: "凭据请在专用表单输入。可发送「配置我的 AI」「配置镜像凭据」「配置飞书接入」或「配置私聊通知」。" };
     for (const [phrase, form] of Object.entries({ "配置我的 AI": "ai", "配置镜像凭据": "mirror", "配置飞书接入": "feishu", "配置私聊通知": "notification", "配置本机 Runner": "runner" } as const))
       if (phrase.toLowerCase() === message.toLowerCase()) return this.form(m, form);
@@ -119,7 +120,7 @@ export class SpaceAssistant {
     if (turn.status !== "completed") throw invalidState(turn.error ?? "个人 AI 未完成设置请求，请重试");
     const action = check(actionSchema, turn.structuredOutput);
     verifyBinding?.();
-    return this.execute(this.repo.activeMember(space, m.id), action, origin);
+    return this.execute(this.repo.activeMember(space, m.id), action, getOrigin);
   }
   private form(m: V.Member, form: NonNullable<V.AssistantReply["form"]>): V.AssistantReply {
     if (form === "feishu" || form === "notification") admin(this.repo, m);
@@ -197,13 +198,13 @@ export class SpaceAssistant {
       }
     });
   }
-  private async execute(m: V.Member, action: Action, origin?: string): Promise<V.AssistantReply> {
+  private async execute(m: V.Member, action: Action, getOrigin?: () => Promise<string>): Promise<V.AssistantReply> {
     const s = m.spaceId;
     switch (action.tool) {
       case "answer": return { text: containsSecret(action.text) ? "请通过设置表单管理凭据。" : action.text };
       case "show_help": return this.help(m);
       case "get_team_progress": return this.progress(m);
-      case "create_invite_link": return this.invite(m, origin);
+      case "create_invite_link": return this.invite(m, getOrigin);
       case "open_setting_form": return this.form(m, action.form);
       case "rename_run": {
         const run = updateRun(this.repo, m, action.runId, { title: action.title });

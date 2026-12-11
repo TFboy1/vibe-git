@@ -8,11 +8,13 @@ import { authorize, policy, updatePolicy } from "./rbac.js";
 import { changeMember, updateProfile } from "./members.js";
 import { assistantInput, confirmInput, settingInput } from "./assistant.js";
 import type { DatabaseSync } from "node:sqlite";
+import { networkInterfaces } from "node:os";
+import type { CloudflareManager } from "../integrations/cloudflare/manager.js";
 import websocket from "@fastify/websocket";
 import { Type as T } from "@sinclair/typebox";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { v30 as V } from "@vibe-git/protocol";
-import { badRequest, forbidden, invalidState } from "../domain/errors.js";
+import { v30 as V, type CloudflareTunnelStatus } from "@vibe-git/protocol";
+import { badRequest, forbidden, invalidState, unavailable } from "../domain/errors.js";
 import { HostCompute, credentialInput, credentialTestInput, type Transport } from "./compute.js";
 import { LocalCodex, localHostAllowed, type CodexHooks } from "./codex-local.js";
 import { Vault } from "./vault.js";
@@ -63,7 +65,8 @@ export async function routes(
   legacyDb?: DatabaseSync,
   wsFactory?: WsFactory,
   registerApp?: RegisterApp,
-  codexHooks?: CodexHooks
+  codexHooks?: CodexHooks,
+  tunnel?: CloudflareManager
 ) {
   const vault = new Vault(repo, dir),
     gateway = new ImGateway(repo,vault,imOptions),
@@ -74,6 +77,26 @@ export async function routes(
     adapter = new HostCompute(repo, vault, transport, index, codex),
     engine = new Negotiator(repo, adapter);
   const feishu = new FeishuBridge(repo, vault, engine, exporter, mirrors, gateway, wsFactory, registerApp);
+  function network(status?: CloudflareTunnelStatus): V.InviteNetwork {
+    const listener = app.server.address();
+    const port = listener && typeof listener !== "string" ? listener.port : Number(process.env.PORT ?? 8787);
+    const lanOrigins = new Set<string>();
+    // VPNs and VM adapters can be enumerated before the Wi-Fi that teammates actually share.
+    const physical = /^(wi-?fi|wlan|wireless|wl[pox]|eth(?:ernet|\d)|en[0-9opsx]|以太网|无线)/i;
+    const interfaces = Object.entries(networkInterfaces()).sort(([a], [b]) => Number(physical.test(b)) - Number(physical.test(a)));
+    for (const [, addresses] of interfaces) {
+      for (const address of addresses ?? []) {
+        if (!address.internal && address.family === "IPv4") lanOrigins.add(new URL(`http://${address.address}:${port}`).origin);
+      }
+    }
+    const configured = URL.parse(process.env.VIBE_GIT_PUBLIC_ORIGIN?.trim() ?? "");
+    const url = status?.running ? status.url : null;
+    return {
+      lanOrigins: [...lanOrigins],
+      publicOrigin: configured && ["https:", "http:"].includes(configured.protocol) ? configured.origin : url,
+      tunnelStatus: { installed: !!status?.installed, running: !!status?.running, url }
+    };
+  }
   app.decorate("imGateway",gateway);
   app.addHook("onClose", async () => {
     await codex.close();
@@ -102,9 +125,28 @@ export async function routes(
     return member;
   };
   await feishuRoutes(app, feishu, me);
+  app.get<Path>(spacePath + "/network", async (q, reply) => {
+    me(q);
+    reply.header("Cache-Control", "no-store");
+    return network(await tunnel?.status());
+  });
+  app.post<Path>(spacePath + "/network/tunnel", async (q, reply) => {
+    me(q);
+    const { action } = check(V.object({ action: V.choice("start", "stop") }), q.body);
+    if (!tunnel) throw unavailable("此 Host 未配置 cloudflared");
+    reply.header("Cache-Control", "no-store");
+    try {
+      return network(await tunnel[action]());
+    } catch {
+      throw unavailable(action === "start" ? "临时公网链接启动失败，请检查 Host 上的 cloudflared 安装与网络连接。" : "临时公网链接停止失败，请检查 Host 上的 cloudflared。");
+    }
+  });
   app.post<Path>(spacePath + "/assistant", async (q, reply) => {
     reply.header("Cache-Control", "no-store");
-    return feishu.assistant.message(me(q), check(assistantInput, q.body), q.protocol + "://" + q.host);
+    return feishu.assistant.message(me(q), check(assistantInput, q.body), async () => {
+      const info = network(await tunnel?.status());
+      return info.publicOrigin ?? info.lanOrigins[0] ?? (q.protocol + "://" + q.host);
+    });
   });
   app.post<Path>(spacePath + "/assistant/confirm", async (q, reply) => {
     reply.header("Cache-Control", "no-store");
@@ -200,8 +242,15 @@ export async function routes(
     repo.event(space.id, null, "member.joined", id);
     return { space, member };
   };
-  app.get("/spaces", async (q) =>
-    repo.list("spaces", "").filter((s) => {
+  // v0.20 creates room and captain metadata even on a brand-new Host.
+  const legacyContent = legacyDb?.prepare(`SELECT 1 FROM meta WHERE key='v20_room' AND (
+    EXISTS (SELECT 1 FROM v20_requirement_versions) OR EXISTS (SELECT 1 FROM v20_stages)
+    OR EXISTS (SELECT 1 FROM v20_stage_tasks)
+    OR EXISTS (SELECT 1 FROM meta WHERE key='v20_requirement_markdown' AND trim(value) != '')
+  )`);
+  app.get("/spaces", async (q): Promise<V.SpaceList> => ({
+    hasLegacyV20: !!legacyContent?.get(),
+    spaces: repo.list("spaces", "").filter((s) => {
       const credential = token(q,s.id);
       if (!credential) return false;
       try {
@@ -211,7 +260,7 @@ export async function routes(
         return false;
       }
     })
-  );
+  }));
   app.post("/spaces", async (q, reply) => {
     const data = check(V.object({ name: V.str, profile, rbacEnabled:T.Optional(T.Boolean()), ifEmpty:T.Optional(T.Boolean()) }), q.body);
     return repo.atomic(() => {

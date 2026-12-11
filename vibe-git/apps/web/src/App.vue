@@ -78,12 +78,13 @@ onBeforeUnmount(() => { store.stop(); clearTimeout(noticeTimer); window.removeEv
     <header class="repository-header">
       <div class="global-bar">
         <div class="global-identity">
-          <RouterLink to="/" class="repository-brand" aria-label="Vibe-Git 首页">vg<span></span></RouterLink>
+          <RouterLink :to="section === 'vnext' ? '/vnext' : '/'" class="repository-brand" aria-label="Vibe-Git 首页">vg<span></span></RouterLink>
+          <div v-if="section === 'vnext'" id="vn-navigation"></div>
           <strong v-if="section === 'vnext'" class="vn-brand">Vibe-Git <span>/</span> 跨职能对齐</strong>
           <div v-else class="repository-breadcrumb"><ProjectSwitcher v-if="store.local" /><RouterLink v-else to="/">{{ repository.name }}</RouterLink></div>
         </div>
 
-        <div v-if="section === 'vnext'" class="global-tools"><div id="vn-notifications"></div><RouterLink class="vn-legacy" to="/">旧版工作台 ↗</RouterLink></div>
+        <div v-if="section === 'vnext'" class="global-tools"><div id="vn-notifications"></div><div id="vn-legacy-entry"></div></div>
         <div v-else class="global-tools">
           <button class="header-icon notification-button" aria-label="打开协作消息" :aria-expanded="inboxOpen" @click="toggleInbox"><Icon name="bell" :size="19" /><b v-if="unread">{{ unread > 99 ? '99+' : unread }}</b></button>
           <RouterLink to="/settings" class="header-icon" :class="{ active: section === 'settings' }" aria-label="设置"><Icon name="settings" :size="19" /></RouterLink>

@@ -1,5 +1,5 @@
-Windows 本机 / TFboy1/vnext-dev / Wave A 基线 581ae66 / 2026-12-11
-工作目录 vibe-git/。TEMP 设为当前用户 LOCALAPPDATA 下的 Temp。
+Windows 本机 / TFboy1/vnext-dev / Wave B 基线 624a01b8bdbd85a60d2446a58f0eeea6f21b91f3 / 2026-12-11
+工作目录 vibe-git/。TEMP、TMP 使用当前用户 LOCALAPPDATA 下的 Temp。以下五条 npm 命令依次执行。
 
 $ npm run typecheck
 
@@ -46,7 +46,7 @@ $ npm run test
 
 
 > @vibe-git/vibe-git@0.20.0 test
-> npm run test -w @vibe-git/host && npm run test -w @vibe-git/cli && vitest run apps/web/test
+> npm run test -w @vibe-git/host && npm run test -w @vibe-git/cli && vitest run --config apps/web/vite.config.ts apps/web/test
 
 
 > @vibe-git/host@0.1.0 test
@@ -55,72 +55,81 @@ $ npm run test
 
  RUN  v3.2.7 C:/Users/86150/orca/workspaces/vibe-git/vnext-dev/vibe-git/apps/host
 
- ✓ test/migrations.test.ts (3 tests) 844ms
-   ✓ 迁移前备份，保留 ID、版本和原始 JSON，重启不重复导入  592ms
- ✓ test/v21-contract.test.ts (5 tests) 1788ms
-   ✓ 契约先行的阶段与并行切片 > 缺席成员需显式跳过，并冻结本轮参与者与需求版本  632ms
-   ✓ 契约先行的阶段与并行切片 > 草稿修订、已读版本和契约确认失效受角色及并发限制  369ms
- ✓ test/workspace.test.ts (8 tests) 2097ms
-   ✓ 轻量快照不传历史正文，旧 bootstrap 保持完整；游标分页稳定且详情按需读取  722ms
-   ✓ 混合变更历史游标不重复遗漏，历史消息和任务可按 ID 读取且检查身份  354ms
- ✓ test/v30-codex-oauth.test.ts (7 tests) 2395ms
-   ✓ 设备授权可重复打开，解析分片和 ANSI；确认后启用检测到的默认模型  652ms
-   ✓ 同一个人的本机订阅完成访谈、主持、代理查证和方案 D，按回合校验输出和记录用量  753ms
- ✓ test/v30-phase3.test.ts (11 tests) 2784ms
-   ✓ 独立扇出、在线 Runner、跨成员拒绝、重复完成幂等  1494ms
- ✓ test/v30-wave-a.test.ts (10 tests) 3353ms
-   ✓ 议题管理 > 发起人和空间管理员可编辑；保留发起人及已提交成员，参与人与目标只在梳理阶段可改  1035ms
-   ✓ 议题管理 > 助手按议题上下文改名、增减成员，并在本人确认后取消议题  392ms
-   ✓ 飞书消息与文档 > 群聊仅处理 @ 机器人的富文本；合并标题、多个文字段落及超链接  396ms
- ✓ test/v30-phase4.test.ts (10 tests) 3658ms
-   ✓ 回环中继绑定固定平台路径，跨地址配置需要独立凭证  803ms
-   ✓ 六个并行 Run 中协商静默，四平台按收件人与 Run 聚合，票据单用且过期失效  1545ms
-   ✓ 人为提问、微对齐、签收摘要及闭环度量来自真实转移  430ms
- ✓ test/coordination.test.ts (17 tests) 3836ms
-   ✓ 共享需求与可选执行 > 历史房间已发布需求后仍可创建和更新个人计划，保持原流程和作者权限  515ms
-   ✓ 共享需求与可选执行 > AI 草稿无实际变化或任务范围改变时拒绝结果，不修改正式任务  339ms
-   ✓ 共享需求与可选执行 > 受影响任务缺失 update 或返回 null 时不能作为可发布的修订草稿  357ms
-   ✓ 共享需求与可选执行 > 需求规划或影响建议失败时发布事件，页面能结束分析中状态  306ms
- ✓ test/v20.test.ts (18 tests) 4544ms
-   ✓ Vibe-Git v0.20 Host > 空闲作业轮询保持长连接，直到客户端断开  839ms
-   ✓ Vibe-Git v0.20 Host > 长变更分片摘要后才发起轻检，单个审核输入不越预算  462ms
-   ✓ Vibe-Git v0.20 Host > 大提案先分片摘要再对齐，冻结版本且每次输入不越预算  385ms
-   ✓ Vibe-Git v0.20 Host > 长需求经摘要审核后应用增量修订，不丢失旧需求原文  429ms
- ✓ test/v30-assistant.test.ts (4 tests) 5132ms
-   ✓ 空间设置助手 > 无模型时即刻返回设置指南、当前快照及邀请链接；通过成员提交回执统计实时进度  967ms
-   ✓ 空间设置助手 > 使用发言者自己的算力更改资料、镜像、导出、邀请和治理；以同一权限策略检查工具  3723ms
- ✓ test/agile.test.ts (54 tests) 9406ms
-   ✓ 过期租约由作业模块恢复，非法错误码不改变租约，迟到开工被拒绝  487ms
-   ✓ 超敏捷协作 > 进度事件校验租约并去重，不修改需求流程版本，历史可分页读取和重启恢复  331ms
- ✓ test/v30-phase2.test.ts (6 tests) 11588ms
-   ✓ 真实双仓与 PRD → 事实先查 → 主持和成员查证 → 接口契约与共签 → 冻结推送 ADR  7298ms
-   ✓ 增量镜像、签名 webhook、历史行号、修订隔离、精确检索回退与读取边界  2988ms
-   ✓ 结构清单识别跨语言声明，单次同步持久化归一化向量  1019ms
- ✓ test/v30-phase1.test.ts (10 tests) 13888ms
-   ✓ Phase 1 四成员 Web 协议闭环 > 个人访谈 → 有界协商与 HARD 拦截 → D 方案共签与两次反提 → 单一签收稿、ADR、WS 续传  3720ms
-   ✓ 信封加密独立 DEK、持久 KEK、历史凭据轮换与身份绑定  1349ms
-   ✓ 三级授权让步消解软冲突，仅原文旁挂个人 Diff，第三轮停止  1258ms
-   ✓ 并发签收快照不可覆盖新修订，重新签收后建立 ADR 继承链  1229ms
-   ✓ 硬护栏 token  1140ms
-   ✓ 硬护栏 time  1274ms
-   ✓ 硬护栏 warning  1073ms
-   ✓ 硬护栏 invalid  1005ms
-   ✓ 硬护栏 rounds  943ms
-   ✓ ASK_HUMAN 仅本人答复，原始 HARD 不可变；策略矩阵与领域主责  895ms
- ✓ test/v30-feishu-bridge.test.ts (29 tests) 20556ms
-   ✓ 飞书扫码接入 > 生成真实二维码，按租户域名连接，保留成员资料，数据库和 API 仅含加密凭证  1376ms
-   ✓ 飞书扫码接入 > 二维码准备较慢时先返回 starting，仍可获取并取消  1691ms
-   ✓ 飞书双向协作 > 保留需求、逐题原位高亮，确认后才新建议题；慢模型返回前其他成员仍能收到反馈  394ms
-   ✓ 飞书双向协作 > 飞书追问与团队决策（私聊）  1149ms
-   ✓ 飞书双向协作 > 飞书追问与团队决策（卡片）  850ms
-   ✓ 飞书双向协作 > 飞书追问与团队决策（协商中断）  408ms
-   ✓ 飞书双向协作 > 实时事件 仅能完成当前话题的作业，保护 HARD、证据和私聊  406ms
-   ✓ 飞书双向协作 > 话题历史 仅能完成当前话题的作业，保护 HARD、证据和私聊  10169ms
+ ✓ test/migrations.test.ts (3 tests) 905ms
+   ✓ 迁移前备份，保留 ID、版本和原始 JSON，重启不重复导入  650ms
+ ✓ test/v30-wave-b.test.ts (6 tests) 1756ms
+   ✓ Web 邀请网络 > 只列出非内部 IPv4，保留监听端口、去重，读取状态不会启动隧道  724ms
+ ✓ test/v21-contract.test.ts (5 tests) 2229ms
+   ✓ 契约先行的阶段与并行切片 > 缺席成员需显式跳过，并冻结本轮参与者与需求版本  691ms
+   ✓ 契约先行的阶段与并行切片 > 草稿修订、已读版本和契约确认失效受角色及并发限制  391ms
+   ✓ 契约先行的阶段与并行切片 > 详细主线、双方确认、Mock 门禁与真实集成完成门禁  423ms
+   ✓ 契约先行的阶段与并行切片 > 未开工阶段可按已发布需求原子重编排，旧切片归档；开工后拒绝  436ms
+ ✓ test/workspace.test.ts (8 tests) 2680ms
+   ✓ 轻量快照不传历史正文，旧 bootstrap 保持完整；游标分页稳定且详情按需读取  763ms
+   ✓ 当前任务仍包含旧阶段的实际依赖，排除无关的已完成和归档记录  414ms
+   ✓ 混合变更历史游标不重复遗漏，历史消息和任务可按 ID 读取且检查身份  390ms
+ ✓ test/v30-codex-oauth.test.ts (7 tests) 2839ms
+   ✓ 设备授权可重复打开，解析分片和 ANSI；确认后启用检测到的默认模型  794ms
+   ✓ 远端与反代请求看不到设备码、不能启用宿主算力；只有发起授权的成员能取消  301ms
+   ✓ 同一个人的本机订阅完成访谈、主持、代理查证和方案 D，按回合校验输出和记录用量  952ms
+ ✓ test/v30-phase3.test.ts (11 tests) 3411ms
+   ✓ 独立扇出、在线 Runner、跨成员拒绝、重复完成幂等  1814ms
+ ✓ test/v30-wave-a.test.ts (10 tests) 3529ms
+   ✓ 议题管理 > 发起人和空间管理员可编辑；保留发起人及已提交成员，参与人与目标只在梳理阶段可改  1017ms
+   ✓ 议题管理 > 助手按议题上下文改名、增减成员，并在本人确认后取消议题  439ms
+   ✓ 飞书消息与文档 > 群聊仅处理 @ 机器人的富文本；合并标题、多个文字段落及超链接  441ms
+ ✓ test/v30-phase4.test.ts (10 tests) 4181ms
+   ✓ 回环中继绑定固定平台路径，跨地址配置需要独立凭证  1146ms
+   ✓ 六个并行 Run 中协商静默，四平台按收件人与 Run 聚合，票据单用且过期失效  1511ms
+   ✓ 人为提问、微对齐、签收摘要及闭环度量来自真实转移  456ms
+ ✓ test/coordination.test.ts (17 tests) 4258ms
+   ✓ 共享需求与可选执行 > 历史房间已发布需求后仍可创建和更新个人计划，保持原流程和作者权限  612ms
+   ✓ 共享需求与可选执行 > AI 草稿无实际变化或任务范围改变时拒绝结果，不修改正式任务  355ms
+   ✓ 共享需求与可选执行 > 受影响任务缺失 update 或返回 null 时不能作为可发布的修订草稿  330ms
+   ✓ 共享需求与可选执行 > 需求规划或影响建议失败时发布事件，页面能结束分析中状态  348ms
+ ✓ test/v20.test.ts (18 tests) 5096ms
+   ✓ Vibe-Git v0.20 Host > 空闲作业轮询保持长连接，直到客户端断开  855ms
+   ✓ Vibe-Git v0.20 Host > 所有节点都能查看团队最新提案，但只能由所有者修改  329ms
+   ✓ Vibe-Git v0.20 Host > 批量变更只能由队长强制审核，且只暂停受影响任务并等待应用  323ms
+   ✓ Vibe-Git v0.20 Host > 长变更分片摘要后才发起轻检，单个审核输入不越预算  492ms
+   ✓ Vibe-Git v0.20 Host > 大提案先分片摘要再对齐，冻结版本且每次输入不越预算  381ms
+   ✓ Vibe-Git v0.20 Host > 长需求经摘要审核后应用增量修订，不丢失旧需求原文  418ms
+ ✓ test/v30-assistant.test.ts (4 tests) 6095ms
+   ✓ 空间设置助手 > 无模型时即刻返回设置指南、当前快照及邀请链接；通过成员提交回执统计实时进度  1084ms
+   ✓ 空间设置助手 > 使用发言者自己的算力更改资料、镜像、导出、邀请和治理；以同一权限策略检查工具  4592ms
+ ✓ test/agile.test.ts (54 tests) 9863ms
+   ✓ 过期租约由作业模块恢复，非法错误码不改变租约，迟到开工被拒绝  631ms
+   ✓ 超敏捷协作 > 按实际 1 人团队提供分工上下文，不把任务数绑定人数  314ms
+   ✓ 超敏捷协作 > 进度事件校验租约并去重，不修改需求流程版本，历史可分页读取和重启恢复  359ms
+ ✓ test/v30-phase2.test.ts (6 tests) 12216ms
+   ✓ 真实双仓与 PRD → 事实先查 → 主持和成员查证 → 接口契约与共签 → 冻结推送 ADR  8201ms
+   ✓ 增量镜像、签名 webhook、历史行号、修订隔离、精确检索回退与读取边界  2886ms
+   ✓ 结构清单识别跨语言声明，单次同步持久化归一化向量  870ms
+ ✓ test/v30-phase1.test.ts (10 tests) 14217ms
+   ✓ Phase 1 四成员 Web 协议闭环 > 个人访谈 → 有界协商与 HARD 拦截 → D 方案共签与两次反提 → 单一签收稿、ADR、WS 续传  4818ms
+   ✓ 信封加密独立 DEK、持久 KEK、历史凭据轮换与身份绑定  1338ms
+   ✓ 三级授权让步消解软冲突，仅原文旁挂个人 Diff，第三轮停止  1183ms
+   ✓ 并发签收快照不可覆盖新修订，重新签收后建立 ADR 继承链  1184ms
+   ✓ 硬护栏 token  1168ms
+   ✓ 硬护栏 time  1176ms
+   ✓ 硬护栏 warning  873ms
+   ✓ 硬护栏 invalid  882ms
+   ✓ 硬护栏 rounds  814ms
+   ✓ ASK_HUMAN 仅本人答复，原始 HARD 不可变；策略矩阵与领域主责  778ms
+ ✓ test/v30-feishu-bridge.test.ts (29 tests) 20791ms
+   ✓ 飞书扫码接入 > 生成真实二维码，按租户域名连接，保留成员资料，数据库和 API 仅含加密凭证  1707ms
+   ✓ 飞书扫码接入 > 二维码准备较慢时先返回 starting，仍可获取并取消  1686ms
+   ✓ 飞书双向协作 > 保留需求、逐题原位高亮，确认后才新建议题；慢模型返回前其他成员仍能收到反馈  402ms
+   ✓ 飞书双向协作 > 飞书追问与团队决策（私聊）  1140ms
+   ✓ 飞书双向协作 > 飞书追问与团队决策（卡片）  959ms
+   ✓ 飞书双向协作 > 飞书追问与团队决策（协商中断）  380ms
+   ✓ 飞书双向协作 > 实时事件 仅能完成当前话题的作业，保护 HARD、证据和私聊  357ms
+   ✓ 飞书双向协作 > 话题历史 仅能完成当前话题的作业，保护 HARD、证据和私聊  10129ms
 
- Test Files  14 passed (14)
-      Tests  192 passed (192)
-   Start at  12:30:56
-   Duration  24.54s (transform 3.83s, setup 0ms, collect 45.58s, tests 85.87s, environment 4ms, prepare 3.38s)
+ Test Files  15 passed (15)
+      Tests  198 passed (198)
+   Start at  13:01:47
+   Duration  25.01s (transform 3.51s, setup 0ms, collect 49.59s, tests 94.07s, environment 5ms, prepare 4.72s)
 
 
 > @vibe-git/cli@0.20.0 pretest
@@ -137,59 +146,60 @@ $ npm run test
 
  RUN  v3.2.7 C:/Users/86150/orca/workspaces/vibe-git/vnext-dev/vibe-git/apps/cli
 
- ✓ test/git-command.test.ts (2 tests) 29ms
- ✓ test/host-data.test.ts (1 test) 51ms
- ✓ test/codex-command.test.ts (3 tests) 28ms
- ✓ test/config.test.ts (1 test) 24ms
- ✓ test/v30-launch.test.ts (4 tests) 14ms
- ✓ test/startup.test.ts (4 tests) 50ms
- ✓ test/preferences.test.ts (2 tests) 221ms
- ✓ test/local-stream.test.ts (1 test) 226ms
- ✓ test/task-revision-draft.test.ts (6 tests) 207ms
- ✓ test/agile-ai.test.ts (17 tests) 332ms
- ✓ test/codex-model.test.ts (4 tests) 3487ms
-   ✓ Vibe-Git 本机默认模型 > 独立保存并跨项目读取，继承默认时显示具体模型，拒绝未知模型  840ms
-   ✓ Vibe-Git 本机默认模型 > 审核显式传递模型并输出真实事件，运行中的作业不跟随后续设置变化  917ms
-   ✓ Vibe-Git 本机默认模型 > App Server 对话共用本机默认，同时保留明确的本次覆盖  381ms
-   ✓ Vibe-Git 本机默认模型 > 受管开发的 CLI 和 App Server 都传递本机默认模型  1345ms
- ✓ test/logging.test.ts (11 tests) 669ms
-   ✓ 后台日志轮转 > Host 的结构化日志使用受限日志流  348ms
- ✓ test/evidence.test.ts (2 tests) 4644ms
-   ✓ 本地只读代码证据 > 分工摘要包含冻结入口、模型和组件引用，不包含实现值  1458ms
-   ✓ 本地只读代码证据 > 大仓库只上传受限摘要，工作树改变后指纹也改变  3183ms
- ✓ test/v30-feishu-cli.test.ts (6 tests) 5099ms
-   ✓ vibe-git feishu setup > 复用 Host，用显式空间和 Lark 域名开始，延迟收到二维码只打开一次  3047ms
-   ✓ vibe-git feishu setup > 本机没有空间时创建默认空间并保存身份，重复运行选择同一空间，--no-open 仍打印链接  2029ms
- ✓ test/local-workspace.test.ts (4 tests) 6100ms
-   ✓ 独立项目工作区 > 在新目录自动建立 main 与初始提交，保留已有源码为未跟踪文件  2502ms
-   ✓ 独立项目工作区 > 选择目录不会初始化 Git，初始化时拒绝嵌套仓库与安装目录  2039ms
-   ✓ 独立项目工作区 > 本机票据页面先绑定目录，再通过独立接口初始化 Git  976ms
-   ✓ 独立项目工作区 > 同机不同端口的本机面板保留各自的登录会话  582ms
- ✓ test/v30-mcp-guardrails.test.ts (3 tests) 6208ms
-   ✓ 真实 Git + HTTP 内存 Host + stdio JSON-RPC 九工具闭环  6159ms
- ✓ test/projects.test.ts (7 tests) 20851ms
-   ✓ 独立项目连接 > 切换新项目并切回，恢复原身份和 API 配置，返回值不暴露凭据  4855ms
-   ✓ 独立项目连接 > 新项目启动失败时恢复旧服务、身份和配置  2258ms
-   ✓ 独立项目连接 > 运行作业、过期项目标识和非法目录都不会停止旧服务  2484ms
-   ✓ 独立项目连接 > 切换互斥，失败恢复连接后允许再次切换  2759ms
-   ✓ 独立项目连接 > 成员不能通过新目录创建队长房间  1220ms
-   ✓ 独立项目连接 > 迟到的旧项目读取不能把新身份写进旧连接记录  3152ms
-   ✓ 独立项目连接 > 真实 HTTP 与 SQLite 房间切换后内容隔离，切回恢复原计划与节点  4121ms
+ ✓ test/host-data.test.ts (1 test) 65ms
+ ✓ test/git-command.test.ts (2 tests) 34ms
+ ✓ test/codex-command.test.ts (3 tests) 41ms
+ ✓ test/config.test.ts (1 test) 26ms
+ ✓ test/v30-launch.test.ts (4 tests) 15ms
+ ✓ test/local-stream.test.ts (1 test) 236ms
+ ✓ test/startup.test.ts (4 tests) 66ms
+ ✓ test/preferences.test.ts (2 tests) 222ms
+ ✓ test/task-revision-draft.test.ts (6 tests) 202ms
+ ✓ test/agile-ai.test.ts (17 tests) 398ms
+ ✓ test/codex-model.test.ts (4 tests) 3889ms
+   ✓ Vibe-Git 本机默认模型 > 独立保存并跨项目读取，继承默认时显示具体模型，拒绝未知模型  792ms
+   ✓ Vibe-Git 本机默认模型 > 审核显式传递模型并输出真实事件，运行中的作业不跟随后续设置变化  1033ms
+   ✓ Vibe-Git 本机默认模型 > App Server 对话共用本机默认，同时保留明确的本次覆盖  407ms
+   ✓ Vibe-Git 本机默认模型 > 受管开发的 CLI 和 App Server 都传递本机默认模型  1655ms
+ ✓ test/logging.test.ts (11 tests) 773ms
+   ✓ 后台日志轮转 > Host 的结构化日志使用受限日志流  395ms
+ ✓ test/evidence.test.ts (2 tests) 5356ms
+   ✓ 本地只读代码证据 > 分工摘要包含冻结入口、模型和组件引用，不包含实现值  1640ms
+   ✓ 本地只读代码证据 > 大仓库只上传受限摘要，工作树改变后指纹也改变  3714ms
+ ✓ test/v30-feishu-cli.test.ts (6 tests) 5137ms
+   ✓ vibe-git feishu setup > 复用 Host，用显式空间和 Lark 域名开始，延迟收到二维码只打开一次  3071ms
+   ✓ vibe-git feishu setup > 本机没有空间时创建默认空间并保存身份，重复运行选择同一空间，--no-open 仍打印链接  2043ms
+ ✓ test/local-workspace.test.ts (4 tests) 6523ms
+   ✓ 独立项目工作区 > 在新目录自动建立 main 与初始提交，保留已有源码为未跟踪文件  3033ms
+   ✓ 独立项目工作区 > 选择目录不会初始化 Git，初始化时拒绝嵌套仓库与安装目录  2071ms
+   ✓ 独立项目工作区 > 本机票据页面先绑定目录，再通过独立接口初始化 Git  861ms
+   ✓ 独立项目工作区 > 同机不同端口的本机面板保留各自的登录会话  556ms
+ ✓ test/v30-mcp-guardrails.test.ts (3 tests) 5938ms
+   ✓ 真实 Git + HTTP 内存 Host + stdio JSON-RPC 九工具闭环  5891ms
+ ✓ test/projects.test.ts (7 tests) 17816ms
+   ✓ 独立项目连接 > 切换新项目并切回，恢复原身份和 API 配置，返回值不暴露凭据  4728ms
+   ✓ 独立项目连接 > 新项目启动失败时恢复旧服务、身份和配置  2085ms
+   ✓ 独立项目连接 > 运行作业、过期项目标识和非法目录都不会停止旧服务  2126ms
+   ✓ 独立项目连接 > 切换互斥，失败恢复连接后允许再次切换  2164ms
+   ✓ 独立项目连接 > 成员不能通过新目录创建队长房间  1089ms
+   ✓ 独立项目连接 > 迟到的旧项目读取不能把新身份写进旧连接记录  2294ms
+   ✓ 独立项目连接 > 真实 HTTP 与 SQLite 房间切换后内容隔离，切回恢复原计划与节点  3327ms
 
  Test Files  17 passed (17)
       Tests  78 passed (78)
-   Start at  12:31:29
-   Duration  24.89s (transform 4.25s, setup 0ms, collect 23.54s, tests 48.24s, environment 5ms, prepare 4.28s)
+   Start at  13:02:20
+   Duration  22.24s (transform 3.98s, setup 0ms, collect 23.75s, tests 46.74s, environment 6ms, prepare 4.80s)
 
 
  RUN  v3.2.7 C:/Users/86150/orca/workspaces/vibe-git/vnext-dev/vibe-git
 
- ✓ apps/web/test/store.test.ts (6 tests) 12ms
+ ✓ apps/web/test/store.test.ts (6 tests) 14ms
+ ✓ apps/web/test/MarkdownView.test.ts (3 tests) 44ms
 
- Test Files  1 passed (1)
-      Tests  6 passed (6)
-   Start at  12:31:54
-   Duration  1.17s (transform 186ms, setup 0ms, collect 578ms, tests 12ms, environment 0ms, prepare 214ms)
+ Test Files  2 passed (2)
+      Tests  9 passed (9)
+   Start at  13:02:43
+   Duration  2.59s (transform 576ms, setup 0ms, collect 1.60s, tests 59ms, environment 960ms, prepare 396ms)
 exit 0
 
 $ npm run build
@@ -215,31 +225,409 @@ $ npm run build
 
 vite v7.3.6 building client environment for production...
 transforming...
-✓ 1398 modules transformed.
+✓ 1400 modules transformed.
 rendering chunks...
 computing gzip size...
 dist-agile/index.html                                                                     0.60 kB │ gzip:   0.43 kB
 dist-agile/assets/ProjectsView-CfYhg5L4.css                                               0.36 kB │ gzip:   0.21 kB
-dist-agile/assets/Workspace-D6X1W11o.css                                                 21.51 kB │ gzip:   5.59 kB
+dist-agile/assets/Workspace-BjyoZWkQ.css                                                 24.57 kB │ gzip:   6.29 kB
 dist-agile/assets/index-Cgr9WVF3.css                                                    108.05 kB │ gzip:  20.31 kB
 dist-agile/assets/_plugin-vue_export-helper-DlAUqK2U.js                                   0.09 kB │ gzip:   0.10 kB
-dist-agile/assets/history-DApwHj_D.js                                                     0.60 kB │ gzip:   0.39 kB
-dist-agile/assets/ActionMenu.vue_vue_type_script_setup_true_lang-OVYGOoyo.js              2.06 kB │ gzip:   1.04 kB
-dist-agile/assets/TaskAssignment.vue_vue_type_script_setup_true_lang-CYvhOx89.js          2.07 kB │ gzip:   1.22 kB
-dist-agile/assets/TaskChangeComparison.vue_vue_type_script_setup_true_lang-gALfHKn8.js    2.51 kB │ gzip:   1.06 kB
-dist-agile/assets/CodeView-CWbm8C_L.js                                                    2.53 kB │ gzip:   1.29 kB
-dist-agile/assets/PlanWizard.vue_vue_type_script_setup_true_lang-D-IQNWci.js              3.78 kB │ gzip:   1.90 kB
-dist-agile/assets/PullRequestsView-BwTVtYsj.js                                            5.10 kB │ gzip:   2.58 kB
-dist-agile/assets/RoomView-C8ZCbBYi.js                                                    7.67 kB │ gzip:   3.43 kB
-dist-agile/assets/RequirementsView-DD53lnwl.js                                           11.55 kB │ gzip:   4.83 kB
-dist-agile/assets/AgentsView-BN8HySym.js                                                 17.94 kB │ gzip:   7.77 kB
-dist-agile/assets/SettingsView-U3dcOyI-.js                                               26.13 kB │ gzip:   9.65 kB
-dist-agile/assets/ChangesView-d-797PEk.js                                                39.52 kB │ gzip:  13.02 kB
-dist-agile/assets/ProjectsView-D2URdQkr.js                                               48.51 kB │ gzip:  16.37 kB
-dist-agile/assets/Workspace-C7lnHs-Q.js                                                 130.48 kB │ gzip:  43.87 kB
-dist-agile/assets/index-DozIhHSk.js                                                     342.36 kB │ gzip: 119.06 kB
-dist-agile/assets/FlowStatus.vue_vue_type_script_setup_true_lang-BmcYVHRt.js            645.85 kB │ gzip: 201.74 kB
-✓ built in 6.46s
+dist-agile/assets/history-CdK8Jrvb.js                                                     0.60 kB │ gzip:   0.39 kB
+dist-agile/assets/ActionMenu.vue_vue_type_script_setup_true_lang-TIyE3oTY.js              2.06 kB │ gzip:   1.04 kB
+dist-agile/assets/TaskAssignment.vue_vue_type_script_setup_true_lang-Boops0YR.js          2.07 kB │ gzip:   1.22 kB
+dist-agile/assets/TaskChangeComparison.vue_vue_type_script_setup_true_lang-pBX_25dq.js    2.51 kB │ gzip:   1.06 kB
+dist-agile/assets/CodeView-ykEpXqlB.js                                                    2.53 kB │ gzip:   1.29 kB
+dist-agile/assets/PlanWizard.vue_vue_type_script_setup_true_lang-BTecLZZR.js              3.78 kB │ gzip:   1.90 kB
+dist-agile/assets/PullRequestsView-CjvxUhZ-.js                                            5.10 kB │ gzip:   2.58 kB
+dist-agile/assets/RoomView-BYjJYpBa.js                                                    7.70 kB │ gzip:   3.45 kB
+dist-agile/assets/RequirementsView-5b-VWjWr.js                                           11.58 kB │ gzip:   4.84 kB
+dist-agile/assets/AgentsView-B-dyIA4r.js                                                 17.97 kB │ gzip:   7.79 kB
+dist-agile/assets/SettingsView-DUtsfkDB.js                                               26.13 kB │ gzip:   9.65 kB
+dist-agile/assets/ChangesView-JyBFFZU8.js                                                39.55 kB │ gzip:  13.04 kB
+dist-agile/assets/ProjectsView-_qrPA6m_.js                                               48.54 kB │ gzip:  16.39 kB
+dist-agile/assets/syntax-DO8VH8t7.js                                                     80.19 kB │ gzip:  23.29 kB
+dist-agile/assets/Workspace-B-1jkX5_.js                                                 135.82 kB │ gzip:  45.82 kB
+dist-agile/assets/index-BTUyoW4D.js                                                     342.51 kB │ gzip: 119.12 kB
+dist-agile/assets/FlowStatus.vue_vue_type_script_setup_true_lang-DjvHySeF.js            565.80 kB │ gzip: 179.39 kB
+✓ built in 6.13s
+exit 0
+
+$ npm run pack:check
+
+> @vibe-git/vibe-git@0.20.0 pack:check
+> npm pack --dry-run
+
+
+> @vibe-git/vibe-git@0.20.0 prepack
+> npm run build
+
+
+> @vibe-git/vibe-git@0.20.0 build
+> npm run build -w @vibe-git/protocol && npm run build -w @vibe-git/host && npm run build -w @vibe-git/cli && npm run build -w @vibe-git/web
+
+
+> @vibe-git/protocol@0.1.0 build
+> tsc -p tsconfig.build.json
+
+
+> @vibe-git/host@0.1.0 build
+> tsc -p tsconfig.build.json
+
+
+> @vibe-git/cli@0.20.0 build
+> tsc -p tsconfig.build.json
+
+
+> @vibe-git/web@0.1.0 build
+> vue-tsc --noEmit && vite build
+
+vite v7.3.6 building client environment for production...
+transforming...
+✓ 1400 modules transformed.
+rendering chunks...
+computing gzip size...
+dist-agile/index.html                                                                     0.60 kB │ gzip:   0.43 kB
+dist-agile/assets/ProjectsView-CfYhg5L4.css                                               0.36 kB │ gzip:   0.21 kB
+dist-agile/assets/Workspace-BjyoZWkQ.css                                                 24.57 kB │ gzip:   6.29 kB
+dist-agile/assets/index-Cgr9WVF3.css                                                    108.05 kB │ gzip:  20.31 kB
+dist-agile/assets/_plugin-vue_export-helper-DlAUqK2U.js                                   0.09 kB │ gzip:   0.10 kB
+dist-agile/assets/history-CdK8Jrvb.js                                                     0.60 kB │ gzip:   0.39 kB
+dist-agile/assets/ActionMenu.vue_vue_type_script_setup_true_lang-TIyE3oTY.js              2.06 kB │ gzip:   1.04 kB
+dist-agile/assets/TaskAssignment.vue_vue_type_script_setup_true_lang-Boops0YR.js          2.07 kB │ gzip:   1.22 kB
+dist-agile/assets/TaskChangeComparison.vue_vue_type_script_setup_true_lang-pBX_25dq.js    2.51 kB │ gzip:   1.06 kB
+dist-agile/assets/CodeView-ykEpXqlB.js                                                    2.53 kB │ gzip:   1.29 kB
+dist-agile/assets/PlanWizard.vue_vue_type_script_setup_true_lang-BTecLZZR.js              3.78 kB │ gzip:   1.90 kB
+dist-agile/assets/PullRequestsView-CjvxUhZ-.js                                            5.10 kB │ gzip:   2.58 kB
+dist-agile/assets/RoomView-BYjJYpBa.js                                                    7.70 kB │ gzip:   3.45 kB
+dist-agile/assets/RequirementsView-5b-VWjWr.js                                           11.58 kB │ gzip:   4.84 kB
+dist-agile/assets/AgentsView-B-dyIA4r.js                                                 17.97 kB │ gzip:   7.79 kB
+dist-agile/assets/SettingsView-DUtsfkDB.js                                               26.13 kB │ gzip:   9.65 kB
+dist-agile/assets/ChangesView-JyBFFZU8.js                                                39.55 kB │ gzip:  13.04 kB
+dist-agile/assets/ProjectsView-_qrPA6m_.js                                               48.54 kB │ gzip:  16.39 kB
+dist-agile/assets/syntax-DO8VH8t7.js                                                     80.19 kB │ gzip:  23.29 kB
+dist-agile/assets/Workspace-B-1jkX5_.js                                                 135.82 kB │ gzip:  45.82 kB
+dist-agile/assets/index-BTUyoW4D.js                                                     342.51 kB │ gzip: 119.12 kB
+dist-agile/assets/FlowStatus.vue_vue_type_script_setup_true_lang-DjvHySeF.js            565.80 kB │ gzip: 179.39 kB
+✓ built in 6.08s
+npm notice
+npm notice 📦  @vibe-git/vibe-git@0.20.0
+npm notice Tarball Contents
+npm notice 16.0kB CHANGELOG.md
+npm notice 6.3kB README.md
+npm notice 1.2kB apps/cli/dist/agile-ai.d.ts
+npm notice 12.4kB apps/cli/dist/agile-ai.js
+npm notice 12.8kB apps/cli/dist/agile-ai.js.map
+npm notice 476B apps/cli/dist/agile-command.d.ts
+npm notice 8.4kB apps/cli/dist/agile-command.js
+npm notice 8.7kB apps/cli/dist/agile-command.js.map
+npm notice 503B apps/cli/dist/api.d.ts
+npm notice 1.8kB apps/cli/dist/api.js
+npm notice 2.2kB apps/cli/dist/api.js.map
+npm notice 90B apps/cli/dist/codex-command.d.ts
+npm notice 109B apps/cli/dist/codex-command.js
+npm notice 160B apps/cli/dist/codex-command.js.map
+npm notice 1.0kB apps/cli/dist/codex.d.ts
+npm notice 15.4kB apps/cli/dist/codex.js
+npm notice 17.5kB apps/cli/dist/codex.js.map
+npm notice 1.1kB apps/cli/dist/config.d.ts
+npm notice 1.6kB apps/cli/dist/config.js
+npm notice 1.9kB apps/cli/dist/config.js.map
+npm notice 612B apps/cli/dist/coordination-command.d.ts
+npm notice 5.4kB apps/cli/dist/coordination-command.js
+npm notice 6.1kB apps/cli/dist/coordination-command.js.map
+npm notice 52B apps/cli/dist/daemon.d.ts
+npm notice 20.1kB apps/cli/dist/daemon.js
+npm notice 21.2kB apps/cli/dist/daemon.js.map
+npm notice 493B apps/cli/dist/evidence.d.ts
+npm notice 12.2kB apps/cli/dist/evidence.js
+npm notice 14.2kB apps/cli/dist/evidence.js.map
+npm notice 72B apps/cli/dist/git-command.d.ts
+npm notice 2.8kB apps/cli/dist/git-command.js
+npm notice 2.9kB apps/cli/dist/git-command.js.map
+npm notice 289B apps/cli/dist/host-data.d.ts
+npm notice 1.5kB apps/cli/dist/host-data.js
+npm notice 1.6kB apps/cli/dist/host-data.js.map
+npm notice 715B apps/cli/dist/host-process.d.ts
+npm notice 5.4kB apps/cli/dist/host-process.js
+npm notice 5.9kB apps/cli/dist/host-process.js.map
+npm notice 31B apps/cli/dist/index.d.ts
+npm notice 37.2kB apps/cli/dist/index.js
+npm notice 35.3kB apps/cli/dist/index.js.map
+npm notice 696B apps/cli/dist/intent-clarifier.d.ts
+npm notice 6.1kB apps/cli/dist/intent-clarifier.js
+npm notice 5.8kB apps/cli/dist/intent-clarifier.js.map
+npm notice 296B apps/cli/dist/job-activity.d.ts
+npm notice 2.0kB apps/cli/dist/job-activity.js
+npm notice 2.1kB apps/cli/dist/job-activity.js.map
+npm notice 3.7kB apps/cli/dist/local-chat.d.ts
+npm notice 19.4kB apps/cli/dist/local-chat.js
+npm notice 20.3kB apps/cli/dist/local-chat.js.map
+npm notice 440B apps/cli/dist/local-codex.d.ts
+npm notice 3.8kB apps/cli/dist/local-codex.js
+npm notice 3.4kB apps/cli/dist/local-codex.js.map
+npm notice 401B apps/cli/dist/local-panel.d.ts
+npm notice 22.9kB apps/cli/dist/local-panel.js
+npm notice 23.4kB apps/cli/dist/local-panel.js.map
+npm notice 3.7kB apps/cli/dist/local-workspace.d.ts
+npm notice 12.9kB apps/cli/dist/local-workspace.js
+npm notice 12.9kB apps/cli/dist/local-workspace.js.map
+npm notice 656B apps/cli/dist/mock.d.ts
+npm notice 4.0kB apps/cli/dist/mock.js
+npm notice 3.9kB apps/cli/dist/mock.js.map
+npm notice 187B apps/cli/dist/native-folder-picker.d.ts
+npm notice 3.4kB apps/cli/dist/native-folder-picker.js
+npm notice 3.2kB apps/cli/dist/native-folder-picker.js.map
+npm notice 779B apps/cli/dist/openai-intent.d.ts
+npm notice 8.5kB apps/cli/dist/openai-intent.js
+npm notice 8.6kB apps/cli/dist/openai-intent.js.map
+npm notice 290B apps/cli/dist/preferences.d.ts
+npm notice 1.2kB apps/cli/dist/preferences.js
+npm notice 1.3kB apps/cli/dist/preferences.js.map
+npm notice 1.2kB apps/cli/dist/projects.d.ts
+npm notice 6.4kB apps/cli/dist/projects.js
+npm notice 6.7kB apps/cli/dist/projects.js.map
+npm notice 218B apps/cli/dist/startup.d.ts
+npm notice 2.6kB apps/cli/dist/startup.js
+npm notice 2.7kB apps/cli/dist/startup.js.map
+npm notice 583B apps/cli/dist/task-revision-draft.d.ts
+npm notice 6.5kB apps/cli/dist/task-revision-draft.js
+npm notice 6.2kB apps/cli/dist/task-revision-draft.js.map
+npm notice 3.7kB apps/cli/dist/v30-client.d.ts
+npm notice 2.6kB apps/cli/dist/v30-client.js
+npm notice 2.9kB apps/cli/dist/v30-client.js.map
+npm notice 100B apps/cli/dist/v30-feishu-cli.d.ts
+npm notice 4.0kB apps/cli/dist/v30-feishu-cli.js
+npm notice 4.4kB apps/cli/dist/v30-feishu-cli.js.map
+npm notice 715B apps/cli/dist/v30-launch.d.ts
+npm notice 3.8kB apps/cli/dist/v30-launch.js
+npm notice 4.2kB apps/cli/dist/v30-launch.js.map
+npm notice 704B apps/cli/dist/v30-mcp.d.ts
+npm notice 8.1kB apps/cli/dist/v30-mcp.js
+npm notice 9.3kB apps/cli/dist/v30-mcp.js.map
+npm notice 1.4kB apps/cli/dist/v30-orca.d.ts
+npm notice 6.4kB apps/cli/dist/v30-orca.js
+npm notice 6.6kB apps/cli/dist/v30-orca.js.map
+npm notice 734B apps/cli/dist/v30-runner.d.ts
+npm notice 6.2kB apps/cli/dist/v30-runner.js
+npm notice 6.5kB apps/cli/dist/v30-runner.js.map
+npm notice 366B apps/cli/dist/v30-verify.d.ts
+npm notice 7.0kB apps/cli/dist/v30-verify.js
+npm notice 8.2kB apps/cli/dist/v30-verify.js.map
+npm notice 1.2kB apps/host/dist/app.d.ts
+npm notice 5.4kB apps/host/dist/app.js
+npm notice 5.8kB apps/host/dist/app.js.map
+npm notice 297B apps/host/dist/db/database.d.ts
+npm notice 3.8kB apps/host/dist/db/database.js
+npm notice 2.9kB apps/host/dist/db/database.js.map
+npm notice 5.2kB apps/host/dist/db/schema.d.ts
+npm notice 5.3kB apps/host/dist/db/schema.js
+npm notice 260B apps/host/dist/db/schema.js.map
+npm notice 981B apps/host/dist/domain/errors.d.ts
+npm notice 1.2kB apps/host/dist/domain/errors.js
+npm notice 1.4kB apps/host/dist/domain/errors.js.map
+npm notice 493B apps/host/dist/events/hub.d.ts
+npm notice 1.9kB apps/host/dist/events/hub.js
+npm notice 2.1kB apps/host/dist/events/hub.js.map
+npm notice 11B apps/host/dist/index.d.ts
+npm notice 1.5kB apps/host/dist/index.js
+npm notice 1.9kB apps/host/dist/index.js.map
+npm notice 265B apps/host/dist/integrations/cloudflare/installer.d.ts
+npm notice 4.4kB apps/host/dist/integrations/cloudflare/installer.js
+npm notice 4.1kB apps/host/dist/integrations/cloudflare/installer.js.map
+npm notice 1.2kB apps/host/dist/integrations/cloudflare/manager.d.ts
+npm notice 6.9kB apps/host/dist/integrations/cloudflare/manager.js
+npm notice 7.1kB apps/host/dist/integrations/cloudflare/manager.js.map
+npm notice 454B apps/host/dist/integrations/cloudflare/process.d.ts
+npm notice 950B apps/host/dist/integrations/cloudflare/process.js
+npm notice 1.2kB apps/host/dist/integrations/cloudflare/process.js.map
+npm notice 331B apps/host/dist/v20/agile-routes.d.ts
+npm notice 1.9kB apps/host/dist/v20/agile-routes.js
+npm notice 2.6kB apps/host/dist/v20/agile-routes.js.map
+npm notice 2.8kB apps/host/dist/v20/agile-service.d.ts
+npm notice 79.4kB apps/host/dist/v20/agile-service.js
+npm notice 81.2kB apps/host/dist/v20/agile-service.js.map
+npm notice 447B apps/host/dist/v20/contract-format.d.ts
+npm notice 3.4kB apps/host/dist/v20/contract-format.js
+npm notice 3.8kB apps/host/dist/v20/contract-format.js.map
+npm notice 436B apps/host/dist/v20/coordination-routes.d.ts
+npm notice 2.3kB apps/host/dist/v20/coordination-routes.js
+npm notice 3.0kB apps/host/dist/v20/coordination-routes.js.map
+npm notice 3.0kB apps/host/dist/v20/coordination-service.d.ts
+npm notice 53.8kB apps/host/dist/v20/coordination-service.js
+npm notice 56.2kB apps/host/dist/v20/coordination-service.js.map
+npm notice 2.2kB apps/host/dist/v20/jobs.d.ts
+npm notice 17.1kB apps/host/dist/v20/jobs.js
+npm notice 18.1kB apps/host/dist/v20/jobs.js.map
+npm notice 5.9kB apps/host/dist/v20/repository.d.ts
+npm notice 25.5kB apps/host/dist/v20/repository.js
+npm notice 21.5kB apps/host/dist/v20/repository.js.map
+npm notice 308B apps/host/dist/v20/routes.d.ts
+npm notice 24.2kB apps/host/dist/v20/routes.js
+npm notice 25.9kB apps/host/dist/v20/routes.js.map
+npm notice 509B apps/host/dist/v20/runtime-secrets.d.ts
+npm notice 3.1kB apps/host/dist/v20/runtime-secrets.js
+npm notice 3.7kB apps/host/dist/v20/runtime-secrets.js.map
+npm notice 7.6kB apps/host/dist/v20/service.d.ts
+npm notice 162.5kB apps/host/dist/v20/service.js
+npm notice 167.1kB apps/host/dist/v20/service.js.map
+npm notice 580B apps/host/dist/v20/sessions.d.ts
+npm notice 2.0kB apps/host/dist/v20/sessions.js
+npm notice 2.2kB apps/host/dist/v20/sessions.js.map
+npm notice 637B apps/host/dist/v20/task-job-results.d.ts
+npm notice 4.5kB apps/host/dist/v20/task-job-results.js
+npm notice 4.7kB apps/host/dist/v20/task-job-results.js.map
+npm notice 1.0kB apps/host/dist/v20/workspace.d.ts
+npm notice 5.6kB apps/host/dist/v20/workspace.js
+npm notice 6.6kB apps/host/dist/v20/workspace.js.map
+npm notice 1.9kB apps/host/dist/v30/assistant.d.ts
+npm notice 23.4kB apps/host/dist/v30/assistant.js
+npm notice 23.5kB apps/host/dist/v30/assistant.js.map
+npm notice 1.3kB apps/host/dist/v30/codex-local.d.ts
+npm notice 10.1kB apps/host/dist/v30/codex-local.js
+npm notice 11.3kB apps/host/dist/v30/codex-local.js.map
+npm notice 6.0kB apps/host/dist/v30/compute.d.ts
+npm notice 20.7kB apps/host/dist/v30/compute.js
+npm notice 21.9kB apps/host/dist/v30/compute.js.map
+npm notice 7.2kB apps/host/dist/v30/create-run.d.ts
+npm notice 4.1kB apps/host/dist/v30/create-run.js
+npm notice 4.9kB apps/host/dist/v30/create-run.js.map
+npm notice 4.8kB apps/host/dist/v30/decisions.d.ts
+npm notice 13.9kB apps/host/dist/v30/decisions.js
+npm notice 15.3kB apps/host/dist/v30/decisions.js.map
+npm notice 11.6kB apps/host/dist/v30/dispatcher.d.ts
+npm notice 20.2kB apps/host/dist/v30/dispatcher.js
+npm notice 21.6kB apps/host/dist/v30/dispatcher.js.map
+npm notice 566B apps/host/dist/v30/docs-index.d.ts
+npm notice 7.4kB apps/host/dist/v30/docs-index.js
+npm notice 6.6kB apps/host/dist/v30/docs-index.js.map
+npm notice 944B apps/host/dist/v30/execution-routes.d.ts
+npm notice 9.4kB apps/host/dist/v30/execution-routes.js
+npm notice 12.7kB apps/host/dist/v30/execution-routes.js.map
+npm notice 7.5kB apps/host/dist/v30/feishu-bridge.d.ts
+npm notice 25.6kB apps/host/dist/v30/feishu-bridge.js
+npm notice 26.8kB apps/host/dist/v30/feishu-bridge.js.map
+npm notice 4.7kB apps/host/dist/v30/feishu-cards.d.ts
+npm notice 13.7kB apps/host/dist/v30/feishu-cards.js
+npm notice 16.6kB apps/host/dist/v30/feishu-cards.js.map
+npm notice 2.2kB apps/host/dist/v30/feishu-client.d.ts
+npm notice 13.1kB apps/host/dist/v30/feishu-client.js
+npm notice 13.5kB apps/host/dist/v30/feishu-client.js.map
+npm notice 2.8kB apps/host/dist/v30/feishu-register.d.ts
+npm notice 8.3kB apps/host/dist/v30/feishu-register.js
+npm notice 8.2kB apps/host/dist/v30/feishu-register.js.map
+npm notice 353B apps/host/dist/v30/feishu-routes.d.ts
+npm notice 3.4kB apps/host/dist/v30/feishu-routes.js
+npm notice 4.6kB apps/host/dist/v30/feishu-routes.js.map
+npm notice 3.3kB apps/host/dist/v30/feishu-workflow.d.ts
+npm notice 48.3kB apps/host/dist/v30/feishu-workflow.js
+npm notice 51.8kB apps/host/dist/v30/feishu-workflow.js.map
+npm notice 1.0kB apps/host/dist/v30/git-export.d.ts
+npm notice 6.7kB apps/host/dist/v30/git-export.js
+npm notice 7.1kB apps/host/dist/v30/git-export.js.map
+npm notice 599B apps/host/dist/v30/git.d.ts
+npm notice 4.0kB apps/host/dist/v30/git.js
+npm notice 4.1kB apps/host/dist/v30/git.js.map
+npm notice 550B apps/host/dist/v30/governance-routes.d.ts
+npm notice 4.9kB apps/host/dist/v30/governance-routes.js
+npm notice 5.9kB apps/host/dist/v30/governance-routes.js.map
+npm notice 297B apps/host/dist/v30/governance.d.ts
+npm notice 6.8kB apps/host/dist/v30/governance.js
+npm notice 8.5kB apps/host/dist/v30/governance.js.map
+npm notice 7.2kB apps/host/dist/v30/grill.d.ts
+npm notice 6.0kB apps/host/dist/v30/grill.js
+npm notice 6.5kB apps/host/dist/v30/grill.js.map
+npm notice 15.4kB apps/host/dist/v30/guardrails.d.ts
+npm notice 16.4kB apps/host/dist/v30/guardrails.js
+npm notice 21.0kB apps/host/dist/v30/guardrails.js.map
+npm notice 1.3kB apps/host/dist/v30/im-gateway.d.ts
+npm notice 17.0kB apps/host/dist/v30/im-gateway.js
+npm notice 16.2kB apps/host/dist/v30/im-gateway.js.map
+npm notice 5.0kB apps/host/dist/v30/index-engine.d.ts
+npm notice 20.4kB apps/host/dist/v30/index-engine.js
+npm notice 23.6kB apps/host/dist/v30/index-engine.js.map
+npm notice 3.4kB apps/host/dist/v30/members.d.ts
+npm notice 3.5kB apps/host/dist/v30/members.js
+npm notice 3.7kB apps/host/dist/v30/members.js.map
+npm notice 4.2kB apps/host/dist/v30/mirror.d.ts
+npm notice 9.3kB apps/host/dist/v30/mirror.js
+npm notice 10.0kB apps/host/dist/v30/mirror.js.map
+npm notice 15.7kB apps/host/dist/v30/negotiation.d.ts
+npm notice 27.8kB apps/host/dist/v30/negotiation.js
+npm notice 29.2kB apps/host/dist/v30/negotiation.js.map
+npm notice 11B apps/host/dist/v30/pg-worker.d.ts
+npm notice 985B apps/host/dist/v30/pg-worker.js
+npm notice 1.3kB apps/host/dist/v30/pg-worker.js.map
+npm notice 421B apps/host/dist/v30/progress.d.ts
+npm notice 2.5kB apps/host/dist/v30/progress.js
+npm notice 3.3kB apps/host/dist/v30/progress.js.map
+npm notice 681B apps/host/dist/v30/rbac.d.ts
+npm notice 2.8kB apps/host/dist/v30/rbac.js
+npm notice 3.0kB apps/host/dist/v30/rbac.js.map
+npm notice 103.8kB apps/host/dist/v30/repository.d.ts
+npm notice 6.4kB apps/host/dist/v30/repository.js
+npm notice 6.4kB apps/host/dist/v30/repository.js.map
+npm notice 845B apps/host/dist/v30/routes.d.ts
+npm notice 24.7kB apps/host/dist/v30/routes.js
+npm notice 30.6kB apps/host/dist/v30/routes.js.map
+npm notice 10.1kB apps/host/dist/v30/spec.d.ts
+npm notice 11.4kB apps/host/dist/v30/spec.js
+npm notice 13.5kB apps/host/dist/v30/spec.js.map
+npm notice 1.3kB apps/host/dist/v30/storage-driver.d.ts
+npm notice 4.1kB apps/host/dist/v30/storage-driver.js
+npm notice 4.6kB apps/host/dist/v30/storage-driver.js.map
+npm notice 111B apps/host/dist/v30/storage-schema.d.ts
+npm notice 8.3kB apps/host/dist/v30/storage-schema.js
+npm notice 2.2kB apps/host/dist/v30/storage-schema.js.map
+npm notice 293B apps/host/dist/v30/v20-archive.d.ts
+npm notice 2.5kB apps/host/dist/v30/v20-archive.js
+npm notice 2.7kB apps/host/dist/v30/v20-archive.js.map
+npm notice 303B apps/host/dist/v30/vault.d.ts
+npm notice 3.0kB apps/host/dist/v30/vault.js
+npm notice 3.7kB apps/host/dist/v30/vault.js.map
+npm notice 91B apps/web/dist-agile/assets/_plugin-vue_export-helper-DlAUqK2U.js
+npm notice 2.1kB apps/web/dist-agile/assets/ActionMenu.vue_vue_type_script_setup_true_lang-TIyE3oTY.js
+npm notice 18.0kB apps/web/dist-agile/assets/AgentsView-B-dyIA4r.js
+npm notice 39.5kB apps/web/dist-agile/assets/ChangesView-JyBFFZU8.js
+npm notice 2.5kB apps/web/dist-agile/assets/CodeView-ykEpXqlB.js
+npm notice 565.8kB apps/web/dist-agile/assets/FlowStatus.vue_vue_type_script_setup_true_lang-DjvHySeF.js
+npm notice 596B apps/web/dist-agile/assets/history-CdK8Jrvb.js
+npm notice 342.5kB apps/web/dist-agile/assets/index-BTUyoW4D.js
+npm notice 108.1kB apps/web/dist-agile/assets/index-Cgr9WVF3.css
+npm notice 3.8kB apps/web/dist-agile/assets/PlanWizard.vue_vue_type_script_setup_true_lang-BTecLZZR.js
+npm notice 48.5kB apps/web/dist-agile/assets/ProjectsView-_qrPA6m_.js
+npm notice 364B apps/web/dist-agile/assets/ProjectsView-CfYhg5L4.css
+npm notice 5.1kB apps/web/dist-agile/assets/PullRequestsView-CjvxUhZ-.js
+npm notice 11.6kB apps/web/dist-agile/assets/RequirementsView-5b-VWjWr.js
+npm notice 7.7kB apps/web/dist-agile/assets/RoomView-BYjJYpBa.js
+npm notice 26.1kB apps/web/dist-agile/assets/SettingsView-DUtsfkDB.js
+npm notice 80.2kB apps/web/dist-agile/assets/syntax-DO8VH8t7.js
+vibe-git-vibe-git-0.20.0.tgz
+npm notice 2.1kB apps/web/dist-agile/assets/TaskAssignment.vue_vue_type_script_setup_true_lang-Boops0YR.js
+npm notice 2.5kB apps/web/dist-agile/assets/TaskChangeComparison.vue_vue_type_script_setup_true_lang-pBX_25dq.js
+npm notice 135.8kB apps/web/dist-agile/assets/Workspace-B-1jkX5_.js
+npm notice 24.6kB apps/web/dist-agile/assets/Workspace-BjyoZWkQ.css
+npm notice 597B apps/web/dist-agile/index.html
+npm notice 837B apps/web/package.json
+npm notice 1.3kB apps/web/README.md
+npm notice 2.7kB package.json
+npm notice 2.3kB skills/vibe-git/SKILL.md
+npm notice 1.2kB skills/vibe-grill/SKILL.md
+npm notice Bundled Dependencies
+npm notice @vibe-git/protocol
+npm notice Tarball Details
+npm notice name: @vibe-git/vibe-git
+npm notice version: 0.20.0
+npm notice filename: vibe-git-vibe-git-0.20.0.tgz
+npm notice package size: 1.0 MB
+npm notice unpacked size: 4.3 MB
+npm notice shasum: c1abe7ada8b433498ee960a61f2110a774321156
+npm notice integrity: sha512-++dtq1+sr7oNf[...]MaMH1KMZjIfZw==
+npm notice bundled deps: 1
+npm notice bundled files: 0
+npm notice own files: 345
+npm notice total files: 345
+npm notice
 exit 0
 
 $ npm run e2e:vnext
@@ -247,36 +635,66 @@ $ npm run e2e:vnext
 > @vibe-git/vibe-git@0.20.0 e2e:vnext
 > node scripts/vnext-e2e-verify.mjs
 
+PASS 空旧房间隐藏旧版入口；未配置公网域名时，复制的 Web 邀请使用第一条局域网地址
 PASS Web 首条消息在建题请求前显示，WebSocket 更新查证进度；改名与确认取消后议题进入折叠历史
+PASS 已有旧版需求的 Host 在顶部和治理页提供归档入口
 PASS 独立 AI 配置页、设备码复制与授权轮询、本机默认模型、零密钥零 Runner 的访谈与协商
 PASS AI 面板显示连接延迟，校验后保存，新密钥与已保存凭据均可测试
 PASS 四个独立 Chrome 上下文入组，个人 BYOK 掩码及响应脱敏
 PASS 双仓 Git SHA、PRD 章节、目录/精确/语义检索及自动导出配置
 PASS 无议题时可请求设置指南、复制邀请，在主聊天同步及添加镜像并取消或确认删除
+PASS 390×844 真实聊天及输入区横向溢出 0，移动抽屉可点击遮罩或按 Escape 关闭并还原焦点
 PASS 四种边界、三种授权、有界协商、跨浏览器 WebSocket 更新；协商期 IM 投递为 0
 PASS 四平台真实 HTTP 卡片、按收件人合并、一次性链接定位及重放拒绝
-  2026-12-11T04:33:21.267Z wecom design markdown ×1
-  2026-12-11T04:33:21.271Z feishu ou_product interactive ×1
-  2026-12-11T04:33:21.274Z dingtalk frontend sampleActionCard ×2
-  2026-12-11T04:33:21.276Z slack UBACKEND blocks ×1
+  2026-12-11T05:04:42.514Z wecom design markdown ×1
+  2026-12-11T05:04:42.518Z feishu ou_product interactive ×1
+  2026-12-11T05:04:42.520Z dingtalk frontend sampleActionCard ×2
+  2026-12-11T05:04:42.525Z slack UBACKEND blocks ×1
+PASS Markdown 条款、ADR 与微对齐简报按结构显示；四名成员切换纯文本后均与 Host 原文逐字符相同
 PASS 方案 D 歧义检查、两次反提与微对齐、规范原文、Give/Get、四人签收、ADR 及 Git 导出
-  4 ADR · docs/vibe-git-spec 1fad09fd3e4ec91cd94cd3dbbb143d201891b24d
+  4 ADR · docs/vibe-git-spec bb9d4aa155908340e41064d0973d3ae1f76a7061
 PASS 构建版 MCP：真实 Git 越界阻塞、撤销后校验成功、Host 与 Vue 显示同一证据、后续草案
   README.md → BLOCKED；src/session.ts → AWAITING_VERIFY；node verify.mjs exit 0
 PASS 真实 Runner 连接、自费作业、跨成员领取拒绝、正常退出；上游 DONE 自动解锁并导出 Run 2
-  docs/vibe-git-spec 8222391af802281a755e404e6e35cc1679ef59b9；跨成员领取 HTTP 403
+  docs/vibe-git-spec 63f2f9866d89645c2c9da4e0b074f0149367e418；跨成员领取 HTTP 403
 PASS 个人待办在未打开议题时仍可一键定位，聊天答复关联原始追问
 PASS 移出成员经聊天确认，原 cookie 与 CLI 凭证失效，历史 ADR 逐条一致并保留署名
   Fake LLM HTTP 21 chat/completions + 5 responses
-PASS Chrome 请求无 AI 密钥的帮助与进度，中位往返 2.8 毫秒
+PASS Chrome 请求无 AI 密钥的帮助与进度，中位往返 2.9 毫秒
 PASS 飞书富文本指令、Markdown 文件下载并索引两个章节、图片私聊回复均已送达
 PASS 扫码后主动私聊三问，问候与菜单零建题、需求暂存、按钮原位高亮；访谈占位 POST 后按同一消息 ID PATCH，个人 AI 追问再原位更新
-  本机飞书夹具收到等待卡：确认建题 8 ms，后续私聊 5 ms
+  本机飞书夹具收到等待卡：确认建题 10 ms，后续私聊 4 ms
 PASS 两端帮助、固定 1/4 到 4/4 进度、实时通知跳转；双人飞书单卡 PATCH、自动建群和定向 @、释放后跨空间重绑
 PASS 真实 SDK registerApp、浏览器 SVG 独立解码、零外部请求、扫码自动绑定、WebSocket 通知、长连接与两个分页群
 PASS 构建版 vibe-git feishu setup --no-open 复用 Host，以当前管理员身份扫码完成并正常退出
 PASS 折叠手动三步接入、HTTP 回调复制、凭证复用、私聊两轮访谈、冻结与外部 Agent 话题回帖
-PASS Chrome 158.0.8127.108：12 张 1440×900 截图，console.error / pageerror / HTTP 5xx 均为 0
+PASS Chrome 158.0.8127.108：12 张 1440×900 截图、1 张 390×844 截图，console.error / pageerror / HTTP 5xx 均为 0
+exit 0
+
+$ npm pack --dry-run --ignore-scripts --json
+核对与 pack:check 同一 SHA-1 的文件清单，并检查随包目录及多余文件。
+tarball vibe-git-vibe-git-0.20.0.tgz
+compressed 1017691 bytes
+unpacked 4271467 bytes
+files 345
+bundled @vibe-git/protocol
+sha1 c1abe7ada8b433498ee960a61f2110a774321156
+integrity sha512-++dtq1+sr7oNffARqPL9dBu6/B30D0GGCDD6cV49vgpCsYxFVdCP23vtkZRxDsytz4t+yxXdhMaMH1KMZjIfZw==
+PASS apps/cli/dist/index.js
+PASS apps/host/dist/index.js
+PASS apps/web/dist-agile/index.html
+PASS skills/vibe-git/SKILL.md
+PASS skills/vibe-grill/SKILL.md
+PASS README.md
+PASS CHANGELOG.md
+PASS node_modules/@vibe-git/protocol/dist/index.js
+PASS 测试、夹具、临时文件和本机数据库命中 0 项
+exit 0
+
+独立临时目录的离线安装检查
+$ npm install --offline --ignore-scripts --no-audit --no-fund --omit=dev <刚生成的本机 tgz>
+安装后的 CLI 帮助列出 vibe-git start、vibe-git feishu setup。
+启动安装后的 Host，GET /api/v30/spaces 返回 HTTP 200 和 {"spaces":[],"hasLegacyV20":false}，GET /vnext 返回生产网页 HTML 和 HTTP 200。
 exit 0
 
 以下附录为 b1c4ab0 保留的基线验证。

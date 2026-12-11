@@ -2,6 +2,7 @@
 import { computed, ref, watch, nextTick } from "vue";
 import type { v30 as V } from "@vibe-git/protocol";
 import { useVNext } from "./store";
+import MarkdownView from "./MarkdownView.vue";
 import { statuses, tiers, tierHelp, roles, modes, phases, messages, stops, cardNeedsMe, shortSha } from "./labels";
 import DecisionPanel from "./DecisionPanel.vue";
 import ExecutionPanel from "./ExecutionPanel.vue";
@@ -369,11 +370,11 @@ watch(
           <summary>助手参考的空间资料</summary>
           <article v-for="c in d.context.clauses">
             <strong>{{ c.title }}</strong>
-            <p class="vn-verbatim">{{ c.canonicalText }}</p>
+            <MarkdownView :text="c.canonicalText" />
           </article>
           <details v-for="a in d.context.adrs">
             <summary>{{ a.title }}</summary>
-            <p>{{ a.decision }}</p>
+            <MarkdownView :text="a.decision" />
           </details>
           <p v-for="b in d.context.publicBoundaries">{{ b.statement }}</p>
         </details>

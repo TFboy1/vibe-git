@@ -69,6 +69,16 @@ watch([
     </form>
     <div>
       <AiConnection />
+      <section class="vn-panel">
+        <h3>网页邀请</h3>
+        <p v-if="s.network" class="vn-invite-badge">{{ s.inviteBadge }}</p>
+        <button type="button" role="switch" :aria-checked="!!s.network?.tunnelStatus.running"
+          :disabled="s.busy || !s.data!.canEditRoles || !s.network?.tunnelStatus.installed"
+          @click="s.act(() => s.loadNetwork(s.network?.tunnelStatus.running ? 'stop' : 'start'))">
+          <span class="vn-switch" aria-hidden="true"></span>开启临时公网链接（跨网络队友可用）
+        </button>
+        <p v-if="s.network && !s.network.tunnelStatus.installed"><small>在 Host 安装 cloudflared 后即可开启。</small></p>
+      </section>
       <details class="vn-panel">
         <summary>研发本地连接（Runner / CLI 凭证）</summary>
         <form

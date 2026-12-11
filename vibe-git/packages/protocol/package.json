@@ -30,7 +30,7 @@
     "build": "tsc -p tsconfig.build.json",
     "prepack": "npm run build"
   },
-  "dependencies": {
+  "peerDependencies": {
     "@sinclair/typebox": "^0.34.52",
     "ajv": "^8.20.0"
   }

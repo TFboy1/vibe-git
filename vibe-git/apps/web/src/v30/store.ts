@@ -72,6 +72,13 @@ export const useVNext = defineStore("v30", () => {
     busy = ref(false),
     live = ref(false);
   const selectedRun = computed(() => data.value?.runs.find(r => r.id === runId.value));
+  const hasLegacyV20 = ref(false), network = ref<V.InviteNetwork>();
+  const inviteOrigin = computed(() => network.value?.publicOrigin ?? network.value?.lanOrigins[0] ?? location.origin);
+  const inviteBadge = computed(() => {
+    const info = network.value;
+    if (info?.publicOrigin) return info.publicOrigin === info.tunnelStatus.url ? "公网临时链接 · 跨网络队友可打开" : "团队链接 · 使用已配置地址";
+    return info?.lanOrigins.length ? "局域网链接 · 同 Wi-Fi 队友可直接打开" : "当前页面地址 · 请确认队友可访问";
+  });
   const assistantOpen = ref(false), replies = ref<(V.AssistantReply & { prompt: string })[]>([]);
   const pendingChat = ref<{ channel: "run" | "assistant"; runId: string; input: string; step: string }>();
   const negotiationStep = ref("");
@@ -115,6 +122,17 @@ export const useVNext = defineStore("v30", () => {
     linkedDelivery = ref<V.ImDeliveryRecord>();
   const base = computed(() => "/spaces/" + encodeURIComponent(spaceId.value)),
     runBase = computed(() => base.value + "/runs/" + encodeURIComponent(runId.value));
+  async function loadNetwork(action?: "start" | "stop") {
+    const path = base.value;
+    const info = action ? await api<V.InviteNetwork>(path + "/network/tunnel", "POST", { action })
+      : await api<V.InviteNetwork>(path + "/network");
+    if (base.value === path) network.value = info;
+  }
+  async function loadSpaces() {
+    const list = await api<V.SpaceList>("/spaces");
+    spaces.value = list.spaces;
+    hasLegacyV20.value = list.hasLegacyV20;
+  }
   let socket: WebSocket | undefined,
     timer: ReturnType<typeof setTimeout> | undefined,
     seq = 0,
@@ -227,13 +245,14 @@ export const useVNext = defineStore("v30", () => {
     position = 0;
     assistantOpen.value = false; replies.value = []; notices.value = [];
     inbox.value = [];
+    network.value = undefined;
     spaceId.value = id;
     runId.value = "";
     linkedDelivery.value = undefined;
     detail.value = undefined;
     data.value = undefined;
     if (id) {
-      await refresh();
+      await Promise.all([refresh(), loadNetwork().catch(fail)]);
       if (spaceId.value !== id || !data.value) return;
       const snapshot = data.value as SpaceData;
       position = snapshot.eventCursor;
@@ -334,7 +353,7 @@ export const useVNext = defineStore("v30", () => {
       return;
     }
     pendingLink.value = "";
-    spaces.value = await api<V.Space[]>("/spaces");
+    await loadSpaces();
     await openTarget(target);
   }
   async function init(preferredSpaceId?: string) {
@@ -347,11 +366,12 @@ export const useVNext = defineStore("v30", () => {
       await unlockLink();
       return;
     }
-    spaces.value = await api<V.Space[]>("/spaces");
+    await loadSpaces();
     if (spaces.value.length) await enter(preferredSpaceId ?? spaces.value[0]!.id);
   }
   const name = (id: string) => data.value?.members.find((m) => m.id === id)?.displayName ?? data.value?.formerMemberNames?.[id] ?? id;
   return {
+    hasLegacyV20, network, inviteOrigin, inviteBadge, loadNetwork,
     notices, unread, toast, markRead, assistantOpen, replies, askAssistant, assistantAction,
     feishuConnected,
     pendingChat, negotiationStep, chatTurn, selectedRun,

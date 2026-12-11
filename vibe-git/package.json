@@ -44,7 +44,7 @@
     "dev:web": "npm run dev -w @vibe-git/web",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "pretest": "npm run build -w @vibe-git/protocol",
-    "test": "npm run test -w @vibe-git/host && npm run test -w @vibe-git/cli && vitest run apps/web/test",
+    "test": "npm run test -w @vibe-git/host && npm run test -w @vibe-git/cli && vitest run --config apps/web/vite.config.ts apps/web/test",
     "build": "npm run build -w @vibe-git/protocol && npm run build -w @vibe-git/host && npm run build -w @vibe-git/cli && npm run build -w @vibe-git/web",
     "prepack": "npm run build",
     "pack:check": "npm pack --dry-run",
@@ -58,6 +58,7 @@
     "@vibe-git/protocol": "^0.1.0",
     "ajv": "^8.20.0",
     "fastify": "^5.6.0",
+    "mdast-util-from-markdown": "^2.0.3",
     "qrcode": "^1.5.4",
     "ws": "^8.23.2"
   },

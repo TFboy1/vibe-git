@@ -186,6 +186,12 @@ export type LegacyV20MigrationResult = Static<typeof LegacyV20MigrationResult>;
 
 export const Space = object({ id: str, name: str, createdAt: str });
 export type Space = Static<typeof Space>;
+export interface SpaceList { spaces: Space[]; hasLegacyV20: boolean }
+export interface InviteNetwork {
+  lanOrigins: string[];
+  publicOrigin: string | null;
+  tunnelStatus: { installed: boolean; running: boolean; url: string | null };
+}
 export interface SpaceNotice { text: string; actorId?: string; audience?: string[] }
 export const MemberProfile = object({
   displayName: str,

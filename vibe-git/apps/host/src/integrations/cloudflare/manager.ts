@@ -1,4 +1,3 @@
-import { access } from "node:fs/promises";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import type { CloudflareTunnelPhase, CloudflareTunnelStatus } from "@vibe-git/protocol";
 import { CloudflaredInstaller } from "./installer.js";
@@ -21,34 +20,49 @@ export class CloudflareTunnelManager implements CloudflareManager {
   private updatedAt = new Date().toISOString();
   private readonly logs: string[] = [];
   private child: ChildProcessWithoutNullStreams | null = null;
-  private operation: Promise<CloudflareTunnelStatus> | null = null;
+  private operation = Promise.resolve();
+  private executable: string;
 
   constructor(readonly binaryPath: string, readonly targetUrl = process.env.VIBE_GIT_TUNNEL_TARGET ?? `http://127.0.0.1:${process.env.PORT ?? "8787"}`) {
     this.installer = new CloudflaredInstaller(binaryPath);
+    this.executable = binaryPath;
+  }
+
+  private async detectBinary() {
+    if (this.version) return;
+    for (const path of [this.binaryPath, "cloudflared"]) {
+      const version = await this.installer.installedVersion(path);
+      if (version) { this.executable = path; this.version = version; return; }
+    }
   }
 
   async status(): Promise<CloudflareTunnelStatus> {
-    if (!this.version) this.version = await this.installer.installedVersion();
+    await this.detectBinary();
     if (!this.child && this.phase !== "installing" && this.phase !== "starting" && this.phase !== "error") {
       this.phase = this.version ? "ready" : "not_installed";
     }
     return this.snapshot();
   }
 
+  private enqueue(work: () => Promise<CloudflareTunnelStatus>) {
+    const result = this.operation.then(work);
+    this.operation = result.then(() => {}, () => {});
+    return result;
+  }
+
   install(): Promise<CloudflareTunnelStatus> {
-    if (this.operation) return this.operation;
-    this.operation = this.performInstall().finally(() => { this.operation = null; });
-    return this.operation;
+    return this.enqueue(() => this.performInstall());
   }
 
   start(): Promise<CloudflareTunnelStatus> {
-    if (this.child && this.url) return Promise.resolve(this.snapshot());
-    if (this.operation) return this.operation;
-    this.operation = this.performStart().finally(() => { this.operation = null; });
-    return this.operation;
+    return this.enqueue(async () => this.child && this.url ? this.snapshot() : this.performStart());
   }
 
-  async stop(): Promise<CloudflareTunnelStatus> {
+  stop(): Promise<CloudflareTunnelStatus> {
+    return this.enqueue(() => this.performStop());
+  }
+
+  private async performStop(): Promise<CloudflareTunnelStatus> {
     const child = this.child;
     if (!child) {
       this.phase = this.version ? "ready" : "not_installed";
@@ -79,6 +93,7 @@ export class CloudflareTunnelManager implements CloudflareManager {
     this.touch();
     try {
       this.version = await this.installer.install((line) => this.log(line));
+      this.executable = this.binaryPath;
       this.phase = "ready";
       this.touch();
       return this.snapshot();
@@ -89,9 +104,8 @@ export class CloudflareTunnelManager implements CloudflareManager {
   }
 
   private async performStart(): Promise<CloudflareTunnelStatus> {
-    this.version = this.version ?? await this.installer.installedVersion();
+    await this.detectBinary();
     if (!this.version) throw new Error("请先安装 cloudflared");
-    await access(this.binaryPath);
     this.phase = "starting";
     this.lastError = null;
     this.url = null;
@@ -107,7 +121,7 @@ export class CloudflareTunnelManager implements CloudflareManager {
         reject(error);
       }, 25_000);
       try {
-        const child = startCloudflaredProcess(this.binaryPath, this.targetUrl, {
+        const child = startCloudflaredProcess(this.executable, this.targetUrl, {
           onLine: (line) => this.log(line),
           onUrl: (url) => {
             if (settled) return;
@@ -127,7 +141,8 @@ export class CloudflareTunnelManager implements CloudflareManager {
             reject(error);
           },
           onExit: (code, signal) => {
-            if (this.child === child) this.child = null;
+            if (this.child !== child) return;
+            this.child = null;
             this.url = null;
             if (!settled) {
               settled = true;

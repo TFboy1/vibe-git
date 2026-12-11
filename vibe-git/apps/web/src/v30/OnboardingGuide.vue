@@ -92,9 +92,10 @@ async function copyCli() {
           <slot v-if="!s.data" name="enroll" />
           <template v-else
             ><p>你已加入「{{ s.data.space.name }}」。队友打开邀请链接，填个名字就能进，零安装。</p>
-            <button @click="emit('invite')">
+            <button :disabled="s.busy || !s.data.canEditRoles" @click="emit('invite')">
               <Icon name="copy" />{{ copied ? "邀请链接已复制" : "复制邀请链接发给队友" }}
             </button>
+            <small v-if="s.network" class="vn-invite-badge">{{ s.inviteBadge }}</small>
             <input v-if="invitation" aria-label="邀请链接" readonly :value="invitation" />
             <footer><button class="primary" @click="step = 2">下一步 · 连接 AI 助手</button></footer></template
           ></template

@@ -1,6 +1,16 @@
 # vNext 对话工作区端到端验证
 
-2026-12-11 在 Windows 本机验证，Wave A 的基线为 `TFboy1/vnext-dev` 的 `581ae66`。环境为 Node 24.21.0、npm 11.19.0、Git 2.55.0.windows.5、飞书 SDK 1.77.0 和系统 Chrome 158.0.8127.108。
+2026-12-11 在 Windows 本机验证。Wave B 基于 `TFboy1/vnext-dev` 上的 Wave A 提交 `624a01b8bdbd85a60d2446a58f0eeea6f21b91f3`。环境为 Node 24.21.0、npm 11.19.0、Git 2.55.0.windows.5、飞书 SDK 1.77.0 和系统 Chrome 158.0.8127.108。
+
+## Wave B 网页分享、阅读和移动端
+
+| 场景 | 本机检查 |
+| --- | --- |
+| 局域网与公网邀请 | 在隔离的 Host 上创建空间，Chrome 用剪贴板核对邀请的来源、`/vnext` 路径、空间与邀请码。在配置了公网来源的第二个 Host 进程上，邀请改用配置地址。Host 单测覆盖监听端口、IPv4 去重、排除回环及 IPv6、常见物理网卡优先和无可用网卡。 |
+| 临时隧道 | 在注入的 Cloudflare 管理器上启停，验证读取状态不会触发启动或安装，返回的隧道状态只包含安装状态、运行状态和活动地址。测试覆盖启用 RBAC 后的成员拒绝、管理员启停、未安装时的可读错误，以及预设域名优先于隧道。公网服务由本机夹具代替。 |
+| 阅读安全与逐字签收 | 用真实 Vue 组件验证标题、两种列表、行内代码、围栏代码和表格。HTML 和事件属性以文本呈现。原文包含 CRLF、空行、空格、反引号和 emoji，切换后逐字符相等。Chrome 在同一份带标题、列表、代码的条款上核对四名成员签收的原文，并检查微对齐简报、现行规范与历史决议的排版。 |
+| 手机工作区 | 在 390 × 844 下分别检查聊天、决策卡与签收单。页面、滚动容器、卡片、气泡和输入区的横向溢出均为 0 像素。抽屉以模态打开，点击遮罩和按 Escape 都能关闭，键盘焦点返回菜单按钮。 |
+| 旧版归档 | 新 Host 自动创建的空房间返回 `hasLegacyV20: false`，网页隐藏旧工作台入口。在隔离 SQLite 中写入旧需求后，刷新页面即可从顶栏和治理页打开归档入口。Host 单测另覆盖历史需求版本、阶段和任务三种数据。 |
 
 ## Wave A 实用性升级
 
@@ -70,11 +80,14 @@
 | 在 `vibe-git/` 下执行 | 结果 |
 | --- | --- |
 | `npm run typecheck` | 协议、Host、CLI、Vue 均通过 |
-| `npm run test` | Host 192 项、CLI 78 项、Web 6 项，共 276 项通过，含 Wave A 新增的 10 项。 |
+| `npm run test` | Host 198 项、CLI 78 项、Web 9 项，共 285 项通过，含 Wave B 新增的 9 项。 |
 | `npm run build` | 协议、Host、CLI、Web 生产构建通过 |
+| `npm run pack:check` | `@vibe-git/vibe-git@0.20.0` 打包预检通过，共 345 个文件，压缩 1,017,691 字节，解包 4,271,467 字节。 |
 | `npm run e2e:vnext` | 完整浏览器、Git、MCP、Runner 流程通过，浏览器控制台错误、页面异常、HTTP 5xx 均为 0 |
 
-各命令的输出和本次临时导出仓库的实际提交见[命令记录](v30-e2e-commands.txt)。
+`npm pack` 清单包含 `apps/cli/dist`、`apps/host/dist`、`apps/web/dist-agile`、`skills/vibe-git`、`skills/vibe-grill`、`README.md` 和 `CHANGELOG.md`。随包依赖仅有 `@vibe-git/protocol`。测试、夹具、临时文件、日志和本机数据库命中 0 项。包的 SHA-1 为 `c1abe7ada8b433498ee960a61f2110a774321156`。
+
+在空目录中用 npm 离线安装同一份压缩包，运行了安装后的 CLI 帮助并启动 Host。`/api/v30/spaces` 和生产网页 `/vnext` 均返回 HTTP 200。各命令的输出、包清单和临时导出仓库的实际提交见[命令记录](v30-e2e-commands.txt)。
 
 ## 关键断言
 
@@ -92,9 +105,9 @@
 | 验收与后续发现 | 构建版 MCP 读取真实工作树。修改越界的 README 后任务阻塞，当事人无法自行批准或完成。撤销越界修改、改为交付指定文件后，验证命令以 0 退出。网页显示可核对的短 SHA、文件和退出码。勾选关联任务记录新发现后，Host 收到有效条款版本锚点。网页和 MCP 的两条后续发现归入同一后续草案，当前议题继续执行。 |
 | 并发与算力隔离 | 本机 CLI Runner 注册、执行本人的计费作业、正常释放会话。跨成员领取收到 HTTP 403。第二项议题因路径重叠而阻塞，一键声明等待上游。第一项任务确认完成后，第二项议题自动冻结并导出。 |
 
-## 十二张浏览器截图
+## 十三张浏览器截图
 
-截图均来自 1440 × 900 的真实浏览器视口。脚本核对 PNG 尺寸，并在 1024 × 768 下检查页面、侧栏、卡片和抽屉的横向溢出。
+前十二张为 1440 × 900，最后一张为 390 × 844。脚本核对 PNG 像素尺寸，同时在 1024 × 768 下检查页面、侧栏、卡片和抽屉的横向溢出。
 
 1. [从首条消息到边界确认](v30-e2e-screenshots/01-space-members.png)
 2. [设置抽屉中的双仓、PRD 与索引](v30-e2e-screenshots/02-knowledge-mirrors.png)
@@ -108,7 +121,8 @@
 10. [等待扫码、有效期与浏览器确认入口](v30-e2e-screenshots/10-feishu-qr-scan.png)
 11. [独立 AI 配置页与 Codex 设备授权码](v30-e2e-screenshots/11-ai-setup-codex-oauth.png)
 12. [空间设置指南、固定提交进度与通知铃铛](v30-e2e-screenshots/12-assistant-help-progress.png)
+13. [移动端议题、聊天和输入区（390 × 844）](v30-e2e-screenshots/13-mobile-vnext.png)
 
 ## 复现范围
 
-在 `vibe-git/` 安装锁定依赖，执行上表四条命令。浏览器默认使用系统 Chrome，也可通过 `CHROME_PATH` 指定可执行文件。测试在临时目录启动真实 Host、SQLite、Vue、Git、MCP 和 CLI Runner。通过 `CODEX_BIN` 指定离线 CLI 夹具，检查 `login --device-auth`、登录状态、模型参数、只读沙盒和输出 Schema。飞书设备授权、OpenAPI、WebSocket 服务端和模型响应使用本机夹具。真实 OpenAI 订阅授权、手机飞书扫码与租户审批需由对应账户确认。测试投递窗口为 3 秒，生产默认窗口为 180 秒。[验证脚本](../vibe-git/scripts/vnext-e2e-verify.mjs) · [外部服务夹具](../vibe-git/scripts/vnext-e2e-fixtures.mjs)
+在 `vibe-git/` 安装锁定依赖，执行上表五条命令。浏览器默认使用系统 Chrome，也可通过 `CHROME_PATH` 指定可执行文件。测试在临时目录启动真实 Host、SQLite、Vue、Git、MCP 和 CLI Runner。通过 `CODEX_BIN` 指定离线 CLI 夹具，检查 `login --device-auth`、登录状态、模型参数、只读沙盒和输出 Schema。飞书设备授权、OpenAPI、WebSocket 服务端和模型响应使用本机夹具。真实 OpenAI 订阅授权、手机飞书扫码与租户审批需由对应账户确认。测试投递窗口为 3 秒，生产默认窗口为 180 秒。[验证脚本](../vibe-git/scripts/vnext-e2e-verify.mjs) · [外部服务夹具](../vibe-git/scripts/vnext-e2e-fixtures.mjs)

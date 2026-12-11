@@ -33,6 +33,7 @@
   font-size: 13px;
   color: var(--vn-muted);
 }
+#vn-navigation:empty, #vn-legacy-entry:empty { display: none; }
 .vn-shell .repository-main {
   max-width: none;
   padding: 0;
@@ -230,13 +231,16 @@
   min-height: 540px;
 }
 .vn-sidebar {
+  min-height: 0;
+  background: #f2f6f3;
+  border-right: 1px solid var(--vn-line);
+}
+.vn-sidebar-body {
   display: flex;
   flex-direction: column;
   gap: 20px;
-  min-height: 0;
+  height: 100%;
   padding: 22px 18px 14px;
-  background: #f2f6f3;
-  border-right: 1px solid var(--vn-line);
   overflow: auto;
 }
 .vn-space {
@@ -373,6 +377,19 @@
   margin-top: 9px;
   background: transparent;
 }
+.vn-invite-badge {
+  display: block;
+  width: fit-content;
+  margin: 5px 0;
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: var(--vn-tint);
+  color: var(--vn-green);
+  font-size: 12px;
+}
+.vn-switch { display: inline-flex; flex: none; align-items: center; width: 28px; height: 17px; border-radius: 12px; padding: 2px; background: #75847b; }
+.vn-switch::after { content: ""; width: 13px; height: 13px; border-radius: 50%; background: white; }
+[aria-checked="true"] > .vn-switch { background: var(--vn-green); justify-content: flex-end; }
 .vnext .vn-settings-btn {
   background: transparent;
   border: 0;
@@ -661,6 +678,22 @@
   overflow-wrap: anywhere;
   font: inherit;
 }
+.vn-markdown { min-width: 0; overflow-wrap: anywhere; }
+.vn-markdown > :first-child { margin-top: 0; }
+.vn-markdown > :last-child, .vn-markdown li > p { margin-bottom: 0; }
+.vn-markdown li > p { margin-top: 0; }
+.vn-markdown :is(h1, h2, h3) { margin: .8em 0 .3em; line-height: 1.4; }
+.vn-markdown h1 { font-size: 1.3em; }
+.vn-markdown h2 { font-size: 1.2em; }
+.vn-markdown h3 { font-size: 1.1em; }
+.vn-markdown ul, .vn-markdown ol { padding-inline-start: 1.6em; margin: .5em 0; }
+.vn-markdown code { background: #edf2ef; border-radius: 4px; padding: 1px 4px; }
+.vn-markdown pre { margin: .6em 0; padding: 10px 12px; border-radius: 7px; background: #edf2ef; white-space: pre-wrap; }
+.vn-markdown pre code { padding: 0; white-space: inherit; }
+.vn-markdown-table { max-width: 100%; overflow-x: auto; margin: .6em 0; }
+.vn-markdown table { border-collapse: collapse; }
+.vn-markdown-table :is(th, td) { border: 1px solid var(--vn-line); padding: 5px 10px; text-align: start; white-space: normal; }
+.vn-markdown th { background: #f2f6f3; }
 .vn-relevant {
   border-left: 3px solid #438760;
   padding-left: 13px !important;
@@ -841,63 +874,11 @@
   .vn-chat {
     padding: 0 20px;
   }
-  .vn-sidebar {
+  .vn-sidebar-body {
     padding: 17px 12px;
   }
   .vn-drawer {
     width: 91vw;
-  }
-}
-@media (max-width: 720px) {
-  .vn-layout {
-    display: flex;
-    flex-direction: column;
-    height: auto;
-    min-height: calc(100dvh - 58px);
-  }
-  .vn-sidebar {
-    display: grid;
-    grid-template-columns: 1fr auto;
-    gap: 8px;
-    padding: 10px;
-    border: 0;
-  }
-  .vn-topics,
-  .vn-members {
-    max-height: 145px;
-  }
-  .vn-members {
-    grid-column: 1;
-  }
-  .vnext .vn-settings-btn {
-    grid-column: 2;
-    grid-row: 2;
-    border: 0;
-  }
-  .vn-chat {
-    min-height: 65dvh;
-    padding: 0 12px;
-  }
-  .vn-grid,
-  .vn-contracts,
-  .vn-diff {
-    grid-template-columns: 1fr;
-  }
-  .vn-steps li {
-    font-size: 10px;
-    gap: 3px;
-  }
-  .vn-steps li:not(:last-child)::after {
-    margin: 0 2px;
-  }
-  .vn-welcome {
-    padding: 44px 8px;
-  }
-  .vn-drawer-body {
-    padding: 14px;
-  }
-  .vn-composer {
-    margin-bottom: 12px;
   }
 }
 .vn-history { margin-top: 8px; }
@@ -921,3 +902,45 @@
 .vn-run-pop fieldset label { display: flex; gap: 8px; align-items: center; }
 .vn-run-pop fieldset input { width: auto; }
 .vn-run-pop .vn-actions { justify-content: flex-end; margin-top: 8px; }
+@media (width < 768px) {
+  .vn-shell .global-bar { flex-wrap: nowrap; padding-inline: 12px; }
+  .vn-menu-toggle { min-height: 40px; padding: 6px 10px; border: 1px solid var(--vn-line); border-radius: 8px; color: var(--vn-green); background: white; cursor: pointer; }
+  .global-identity:has(.vn-menu-toggle) .vn-brand { display: none; }
+  .vn-layout { grid-template-columns: minmax(0, 1fr); min-height: 0; }
+  dialog.vn-sidebar {
+    position: fixed; inset: 0 auto 0 0; margin: 0; padding: 0;
+    width: min(320px, 85vw); height: 100dvh; max-height: 100dvh; border: 0; color: var(--vn-ink);
+    transform: translateX(-100%);
+    transition: transform .18s ease-out, display .18s allow-discrete, overlay .18s allow-discrete;
+  }
+  dialog.vn-sidebar[open] { transform: translateX(0); }
+  @starting-style { dialog.vn-sidebar[open] { transform: translateX(-100%); } }
+  dialog.vn-sidebar::backdrop { background: #172b2480; }
+  .vn-sidebar-body { padding: 12px 16px max(16px, env(safe-area-inset-bottom)); gap: 12px; }
+  .vn-sidebar-close { align-self: flex-end; min-width: 40px; }
+  .vn-chat { padding: 0 12px; }
+  .vn-scroll { scrollbar-gutter: auto; }
+  .vn-thread, .vn-pending-chat { padding-inline: 0; }
+  .vn-bubble, .vn-pending-chat .vn-bubble { width: 100%; max-width: 100%; padding: 10px 12px; }
+  .vn-panel, .vnext details.vn-panel, .vnext .vn-assistant-reply { padding: 12px; }
+  .vn-grid, .vn-contracts, .vn-diff { grid-template-columns: minmax(0, 1fr); }
+  .vn-steps li { position: relative; flex-direction: column; text-align: center; font-size: 11px; gap: 3px; }
+  .vn-steps li:not(:last-child)::after { position: absolute; left: calc(50% + 15px); top: 10px; width: calc(100% - 30px); margin: 0; }
+  .vn-topic-head { padding-block: 9px; }
+  .vn-topic-head h2 { flex: 1; min-width: 0; }
+  .vn-welcome { padding: 18px 6px; }
+  .vn-drawer { width: 100%; }
+  .vn-drawer-body { padding: 14px; }
+  .vn-drawer table { table-layout: fixed; }
+  .vn-drawer th:not(:first-child), .vn-drawer td { white-space: normal; overflow-wrap: anywhere; }
+  .vn-composer { width: 100%; margin: 8px 0 max(8px, env(safe-area-inset-bottom)); }
+  .vn-shell .vnext :is(button, select, summary, textarea, input:not([type="checkbox"], [type="radio"]), .vn-check, .vn-chip, .vn-option),
+  .vn-bell > summary { min-height: 40px; }
+  .vn-bell > summary { min-width: 40px; }
+  .vn-notice-pop { position: fixed; inset: 55px 10px auto; width: auto; }
+  .vn-live-toast { inset: 64px 12px auto auto; }
+  .vn-run-pop form { min-width: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  dialog.vn-sidebar { transition: none; }
+}

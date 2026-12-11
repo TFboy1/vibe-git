@@ -18,7 +18,8 @@ async function spaceClient(selected?: string) {
   let token = process.env.VIBE_GIT_TOKEN || (space && space !== saved?.spaceId ? undefined : saved?.token);
   if (!space) {
     const url = origin + "/api/v30/spaces";
-    const spaces: V.Space[] = await (await v30Request(url, token ? { authorization: "Bearer " + token } : {})).json();
+    const list: V.SpaceList | V.Space[] = await (await v30Request(url, token ? { authorization: "Bearer " + token } : {})).json();
+    const spaces = Array.isArray(list) ? list : list.spaces;
     if (spaces.length > 1) throw Error("请选择 --space <spaceId>：" + spaces.map(s => s.name + " (" + s.id + ")").join("、"));
     space = spaces[0]?.id;
     if (!space) {

@@ -4,6 +4,7 @@ import type { v30 as V } from "@vibe-git/protocol";
 import { useVNext } from "./store";
 import { roles, cardStatuses, checks, stops, cardNeedsMe, tiers } from "./labels";
 import EvidenceLink from "./EvidenceLink.vue";
+import MarkdownView from "./MarkdownView.vue";
 const p = defineProps<{ card: V.DecisionCard }>(),
   s = useVNext();
 const statement = ref(p.card.customOptionD?.statement ?? ""),
@@ -24,9 +25,8 @@ const brief = computed(() =>
     ?.split("\n")
     .filter((line) => !line.startsWith("证据：") && !line.startsWith("参与人："))
     .map((line) =>
-      line
-        .replace(/^# /, "")
-        .replace(/^- (HARD|FLEXIBLE|DELEGATED|OPEN_Q) · /, (_, tier: V.EpistemicTier) => tiers[tier] + " · ")
+      line.replace(/^- (HARD|FLEXIBLE|DELEGATED|OPEN_Q) · /, (_, tier: V.EpistemicTier) => "- " + tiers[tier] + " · ")
+        .replace(/^最新分歧：/, "\n最新分歧：")
     )
     .join("\n")
 );
@@ -129,7 +129,7 @@ function action(action: string, text?: string) {
       </div>
     </details>
     <div v-if="brief" class="vn-note">
-      <pre class="vn-verbatim">{{ brief }}</pre>
+      <MarkdownView :text="brief" />
       <small
         >参与人 ·
         {{

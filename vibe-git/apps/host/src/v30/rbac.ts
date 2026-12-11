@@ -40,7 +40,7 @@ export function authorize(repo: Repository, m: V.Member, method: string, path: s
   if (method === "POST" && /\/assistant(?:\/confirm)?$/.test(path)) return;
   if (method === "POST" && /\/(index\/(tree|symbol|semantic)|anchors\/validate)$/.test(path)) return;
   if (role === "viewer") throw forbidden("只读成员不能执行此操作");
-  if (/\/(mirrors|git-export|invites|docs|members)(\/|$)/.test(path)) throw forbidden("空间配置需要管理员权限");
+  if (/\/(mirrors|git-export|invites|docs|members|network)(\/|$)/.test(path)) throw forbidden("空间配置需要管理员权限");
   if (/\/me$/.test(path)) {
     const profile = body as Partial<V.Member> | undefined;
     for (const key of ["roles", "ownedModuleIds"] as const)

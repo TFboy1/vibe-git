@@ -59,7 +59,7 @@ describe("vibe-git feishu setup", () => {
     host((path, init) => {
       const headers = new Headers(init.headers);
       if (path === "/api/v30/spaces") {
-        if (init.method === "GET") return Response.json(headers.get("authorization") === "Bearer saved-token" ? [{ id: "space" }] : []);
+        if (init.method === "GET") return Response.json({ spaces: headers.get("authorization") === "Bearer saved-token" ? [{ id: "space" }] : [], hasLegacyV20: false });
         expect(JSON.parse(String(init.body))).toMatchObject({ ifEmpty: true, name: "我的协作空间", profile: { roles: ["pm"] } });
         creations++;
         return Response.json({ space: { id: "space", name: "我的协作空间" } }, { headers: { "set-cookie": "vg30_space=saved-token; HttpOnly" } });
