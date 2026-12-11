@@ -6,6 +6,27 @@ import { badRequest, forbidden, unavailable } from "../domain/errors.js";
 import type { Vault } from "./vault.js";
 
 export type EventBody = Record<string, any>;
+export const maxFileBytes = 512 * 1024;
+export function messageText(message: EventBody, botOpenId?: string) {
+  const mention = botOpenId && message.mentions?.find((m: EventBody) => m.id?.open_id === botOpenId);
+  let mentioned = !!mention, text = "";
+  if (message.message_type === "text" || message.message_type === "post") {
+    const body = JSON.parse(message.content);
+    if (message.message_type === "text") text = typeof body?.text === "string" ? body.text : "";
+    else {
+      const post = body?.content ? body : body?.zh_cn ?? body?.en_us ?? Object.values(body ?? {})[0];
+      const rows = Array.isArray(post?.content) ? post.content : [];
+      text = [post?.title, ...rows.filter(Array.isArray).map((row: EventBody[]) => row.map(el => {
+        if (el?.tag === "at" && botOpenId && el.user_id === botOpenId) mentioned = true;
+        if (el?.tag === "text") return el.text;
+        if (el?.tag === "a") return [el.text, el.href === el.text ? "" : el.href].filter(Boolean).join(" ") + " ";
+        return "";
+      }).join("").trim())].filter(Boolean).join("\n");
+    }
+  }
+  if (mention?.key) text = text.replaceAll(mention.key, "");
+  return { text: text.trim(), mentioned };
+}
 export type WsFactory = (options: {
   appId: string;
   appSecret: string;
@@ -186,6 +207,32 @@ export class FeishuApi {
   }
   async call(path: string, method = "GET", body?: unknown) {
     return this.request("/open-apis/" + path, method, body, await this.accessToken());
+  }
+  async downloadResource(messageId: string, fileKey: string) {
+    if (![messageId, fileKey].every(s => typeof s === "string" && /^[\w-]+$/.test(s))) throw badRequest("飞书文件标识无效");
+    const token = await this.accessToken();
+    const res = await fetch(this.origin + "/open-apis/im/v1/messages/" + messageId + "/resources/" + fileKey + "?type=file",
+      { headers: { Authorization: "Bearer " + token }, redirect: "error", signal: AbortSignal.timeout(10000) });
+    if (!res.ok || !res.body || res.headers.get("content-type")?.includes("application/json")) {
+      await res.body?.cancel();
+      throw unavailable("无法下载飞书文件，请检查机器人的 im:resource 权限后重试");
+    }
+    const reader = res.body.getReader(), chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      if (Number(res.headers.get("content-length")) > maxFileBytes) throw badRequest("文档超过 512 KiB，请拆分后发送");
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > maxFileBytes) throw badRequest("文档超过 512 KiB，请拆分后发送");
+        chunks.push(value);
+      }
+    } finally {
+      await reader.cancel();
+    }
+    try { return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, total)); }
+    catch { throw badRequest("文件编码无效，请另存为 UTF-8 的 .md 或 .txt 文档"); }
   }
   async test() {
     const bot = (await this.call("bot/v3/info/")).bot;

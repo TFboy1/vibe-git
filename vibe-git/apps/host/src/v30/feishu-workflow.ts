@@ -1,6 +1,8 @@
 import { v30 as V } from "@vibe-git/protocol";
-import { badRequest, DomainError, forbidden, invalidState } from "../domain/errors.js";
+import { badRequest, DomainError, forbidden, invalidState, unavailable } from "../domain/errors.js";
 import { createRun } from "./create-run.js";
+import { uploadDocument } from "./index-engine.js";
+import { sections } from "./docs-index.js";
 import { decide, proposeD, requiredVoters } from "./decisions.js";
 import { freezeTree, history, interview, saveHistory } from "./grill.js";
 import { humanReply, type Negotiator } from "./negotiation.js";
@@ -15,7 +17,7 @@ import {
   activeRunsCard, askCard, decisionCard, grillCard, inviteCard, notice, onboardCard, runStatus, signCards, startTopicCard,
   assistantCard, progressCard, thinkingCard, type FeishuOnboardState
 } from "./feishu-cards.js";
-import { FeishuApi, type EventBody } from "./feishu-client.js";
+import { FeishuApi, maxFileBytes, messageText, type EventBody } from "./feishu-client.js";
 
 const relayKinds = ["CLARIFY_QUERY", "QUERY_RESPONSE", "CHALLENGE", "CONCESSION_PROPOSAL", "CONTRACT_DRAFT"];
 const summaries: Record<string, string> = {
@@ -230,11 +232,12 @@ export class FeishuWorkflow {
   }
   async workflow(c: V.FeishuBridgeConfig, runId: string, kind: string, id: string, noticeData?: V.SpaceNotice) {
     const run = this.repo.get("runs", c.spaceId, runId);
+    if (run.status === "ABORTED") return;
     if (run.participantMemberIds.length > 1 && noticeData && ["grill.frozen", "member.signed"].includes(kind)) {
       const card = progressCard(run, noticeData.text);
       await Promise.all(run.participantMemberIds.map(memberId => this.deliver(c, memberId, "progress:" + run.id, card)));
     }
-    if (kind === "grill.frozen") {
+    if (kind === "grill.frozen" || kind === "run.participants_updated") {
       if (run.status !== "GRILLING" || !run.participantMemberIds.every(id => this.repo.find("grills", run.id, id))) return;
       const bound = run.participantMemberIds.filter(id => this.openId(c, id));
       if (!bound.length) return;
@@ -329,8 +332,9 @@ export class FeishuWorkflow {
           await this.deliver(c, id, "spec:" + run.id + (final ? "" : ":page:" + i), page, !final);
         }
       }
-    } else if (kind === "run.created") {
-      for (const id of run.participantMemberIds.filter((id) => id !== run.sponsorMemberId))
+    } else if (kind === "run.created" || kind === "run.participant_added") {
+      const invited = kind === "run.created" ? run.participantMemberIds : [id];
+      for (const id of invited.filter(id => id !== run.sponsorMemberId && run.participantMemberIds.includes(id)))
         await this.deliver(
           c,
           id,
@@ -366,8 +370,8 @@ export class FeishuWorkflow {
             m.parent_id === t.rootMessageId ||
             (t.threadId && t.threadId === m.thread_id))
       );
-    if (!thread || m.message_type !== "text") return;
-    const raw = JSON.parse(m.content).text;
+    if (!thread) return;
+    const raw = messageText(m).text;
     const block = typeof raw === "string" && /\[VG-AGENT\s+(\{[^]*\})\]\s*$/.exec(raw);
     if (!block) return;
     const payload = check(V.FeishuRelayEnvelope, JSON.parse(block[1]!));
@@ -396,10 +400,24 @@ export class FeishuWorkflow {
         !messages.some(reply => reply.inReplyToId === m.id)).map(msg => ({ run, msg }));
     });
   }
+  private async importDocument(c: V.FeishuBridgeConfig, member: V.Member, messageId: string, docId: string, name: string, content: string) {
+    const target = "import:" + messageId + ":" + docId, receipt = c.appId + ":" + target;
+    const count = this.repo.atomic(() => {
+      // Feishu can redeliver the same message under another event ID or after a host restart.
+      const existing = this.repo.db.prepare("SELECT data FROM v30_feishu_events WHERE spaceId=? AND id=?").get(c.spaceId, receipt);
+      if (existing) return Number(existing.data);
+      const doc = uploadDocument(this.repo, c.spaceId, docId, name, content, this.engine.adapter.index.embed);
+      const count = sections(this.repo, c.spaceId, docId, doc.revision).length;
+      this.repo.db.prepare("INSERT INTO v30_feishu_events VALUES(?,?,?)").run(c.spaceId, receipt, JSON.stringify(count));
+      return count;
+    });
+    await this.deliver(c, member.id, target,
+      notice("文档已导入", "已导入文档「" + name + "」，拆分为 " + count + " 个章节，后续协商会自动引用其中的条款！"));
+  }
   async receive(c: V.FeishuBridgeConfig, type: string, event: EventBody) {
     if (type === "card.action.trigger") return this.action(c, event);
     const { message: m, sender } = event;
-    if (!m || !sender || m.message_type !== "text") return;
+    if (!m || !sender) return;
     if (c.agentRelayChatId && m.chat_id === c.agentRelayChatId && sender.sender_type === "app" && sender.sender_id?.app_id && sender.sender_id?.open_id)
       this.rememberBot(c, sender.sender_id.app_id, sender.sender_id.open_id);
     if (c.agentRelayChatId && m.chat_id === c.agentRelayChatId && (m.root_id || m.thread_id || m.parent_id)) {
@@ -408,21 +426,56 @@ export class FeishuWorkflow {
     }
     const open = textOf(sender.sender_id?.open_id);
     if (!open || open === c.botOpenId || sender.sender_type !== "user") return;
-    const dm = m.chat_type === "p2p",
-      mention = m.mentions?.find((a: EventBody) => a.id?.open_id === c.botOpenId);
-    if (!dm && !mention) return;
-    const text = textOf(JSON.parse(m.content).text)
-      .replace(mention?.key ?? "\u0000", "")
-      .trim();
-    if (!text) return;
+    const dm = m.chat_type === "p2p", { text, mentioned } = messageText(m, c.botOpenId);
+    if (!dm && !mentioned) return;
+    const reply = (text: string) => this.apiFor(c.spaceId).send(open, "open_id", "text", { text });
+    if (!["text", "post", "file"].includes(m.message_type)) {
+      if (dm) await reply("暂时还看不懂图片/语音消息，可以直接发文字、富文本，或直接发 .md / .txt 需求文档给我。");
+      return;
+    }
+    if (!text && m.message_type !== "file") return;
     if (dm && /^绑定\s+/.test(text)) {
       const member = this.link(c, open, text.replace(/^绑定\s+/, "").trim());
       return this.welcome(c, member);
     }
     const member = await this.enroll(c, open, sender.name);
+    const api = this.apiFor(c.spaceId);
+    const canImport = () => {
+      if (this.binding(c, open)?.memberId !== member.id) throw forbidden("飞书身份已解绑");
+      authorize(this.repo, this.repo.activeMember(c.spaceId, member.id), "POST", "/docs", {});
+    };
+    if (m.message_type === "file") {
+      const file = JSON.parse(m.content), name = textOf(file?.file_name);
+      if (!/\.(?:md|txt)$/i.test(name)) { await reply("目前支持 .md / .txt 需求文档，请转换格式后重新发送。"); return; }
+      if (Number(file.file_size) > maxFileBytes) { await reply("文档超过 512 KiB，请拆分后发送。"); return; }
+      canImport();
+      const content = await api.downloadResource(m.message_id, file.file_key);
+      canImport();
+      return this.importDocument(c, member, m.message_id, "feishu-file:" + file.file_key, name, content);
+    }
+    const links = [...text.matchAll(/https:\/\/(?:[\w-]+\.)*(?:feishu\.cn|larksuite\.com)\/docx\/([\w-]+)/gi)];
+    let importNote = "";
+    for (const id of new Set(links.map(match => match[1]!))) {
+      try {
+        canImport();
+        const { data } = await api.call("docx/v1/documents/" + encodeURIComponent(id) + "/raw_content");
+        if (typeof data?.content !== "string") throw unavailable("飞书未返回文档正文");
+        const title = data.content.trimStart().split(/\r?\n/, 1)[0]?.replace(/^#+\s*/, "").slice(0, 80) || "飞书文档 " + id;
+        canImport();
+        await this.importDocument(c, member, m.message_id, "feishu-docx:" + id, title, data.content);
+      } catch (e) {
+        importNote = e instanceof DomainError && e.statusCode === 403 ? e.message :
+          "暂未能读取云文档，可上传 .md 文件，或授予机器人 docx:document:readonly 权限并与它共享文档。";
+      }
+    }
+    if (importNote) await reply(importNote);
+    else if (links.length && text === links[0]![0]) return;
+    if (links.length && this.binding(c, open)?.memberId !== member.id) throw forbidden("飞书身份已解绑");
     if (dm && V.isSettingsMessage(text) && (!m.parent_id || text.startsWith("/") || V.assistantCommand(text) || !this.pendingAsks(member, this.activeRuns(member)).length)) {
       const target = "assistant:" + (m.message_id || uid());
-      const work = async () => assistantCard(await this.assistant.message(member, { message: text }, undefined, () => {
+      const focused = this.onboardState(c, member).topicRunId;
+      const runId = focused && this.activeRuns(member).some(r => r.id === focused) ? focused : undefined;
+      const work = async () => assistantCard(await this.assistant.message(member, { message: text, ...(runId ? { runId } : {}) }, undefined, () => {
         if (this.binding(c, open)?.memberId !== member.id) throw forbidden("飞书身份已解绑");
       }), member.id, target);
       if (V.assistantCommand(text)) return this.deliver(c, member.id, target, await work());
@@ -499,7 +552,9 @@ export class FeishuWorkflow {
           draft = await interview(this.repo, this.engine.adapter, run, member, mode, text);
         } else {
           const before = history(this.repo, run, member);
-          if (this.repo.get("runs", c.spaceId, run.id).status !== "GRILLING" || this.repo.find("grills", run.id, member.id))
+          const current = this.repo.get("runs", c.spaceId, run.id);
+          if (!current.participantMemberIds.includes(member.id)) throw forbidden("你已移出此议题");
+          if (current.status !== "GRILLING" || this.repo.find("grills", run.id, member.id))
             throw invalidState("本轮想法已确认");
           if (mode === "fast" && before.length >= 2) throw invalidState("快速模式已完成两轮，请核对并确认下面的想法。");
           const nodes = [...(before.at(-1)?.nodes ?? [])];

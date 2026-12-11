@@ -111,6 +111,7 @@ const frame = protobuf.parse(`syntax="proto2"; message Header {required string k
 export async function fakeFeishu() {
   const messages = [], requests = [], historyMessages = [], secret = "fake-"+randomUUID(), token = randomUUID();
   const codes = new Map(), groups = [], invitedBots = [], invitedUsers = [];
+  const resources = new Map(), cloudDocs = new Map();
   const socket = new WebSocketServer({noServer:true});
   const server = createServer(async (req,res) => {
     const url = new URL(req.url,"http://localhost"), raw = await text(req);
@@ -155,7 +156,16 @@ export async function fakeFeishu() {
       ? {has_more:false,items:[{chat_id:"oc_project",name:"项目讨论群"}, ...groups]}
       : {has_more:true,page_token:"next",items:[{chat_id:"oc_relay",name:"Agent 协商专用群",description:"团队机器人话题"}]};
     else if(url.pathname.includes("/contact/v3/users/")) result.data={user:{name:"飞书队友"}};
-    else if(req.method==="GET") result.data={items:historyMessages};
+    else if(req.method==="GET" && url.pathname.includes("/resources/")) {
+      const content = url.searchParams.get("type") === "file" && resources.get(url.pathname.split("/").at(-1));
+      if (!content) return res.writeHead(404).end();
+      res.writeHead(200, { "content-type": "application/octet-stream" });
+      res.write(content); return res.end();
+    } else if(req.method==="GET" && url.pathname.endsWith("/raw_content")) {
+      const content = cloudDocs.get(url.pathname.split("/").at(-2));
+      if (content === undefined) return res.writeHead(403).end(JSON.stringify({ code: 99991672 }));
+      result.data = { content };
+    } else if(req.method==="GET") result.data={items:historyMessages};
     else if(req.method==="PATCH") {
       const msg=messages.find(m=>m.id===url.pathname.split("/").pop());
       if(msg) {
@@ -179,7 +189,7 @@ export async function fakeFeishu() {
     const headers=Object.entries({type:"event",message_id:id,sum:"1",seq:"0"}).map(([key,value])=>({key,value}));
     [...socket.clients][0].send(frame.encode({seq:1,log:1,service:1,method:1,headers,payload:Buffer.from(JSON.stringify(body))}).finish());
   }
-  return {origin:"http://127.0.0.1:"+server.address().port,secret,requests,messages,historyMessages,groups,invitedBots,invitedUsers,send,
+  return {origin:"http://127.0.0.1:"+server.address().port,secret,requests,messages,historyMessages,groups,invitedBots,invitedUsers,resources,cloudDocs,send,
     confirmScan(url) {
       const user = new URL(url).searchParams.get("user_code");
       const code = [...codes.values()].find(c => c.user === user);
@@ -192,6 +202,7 @@ export async function fixtureServers(anchors, cleanup) {
   const turns = [], deliveries = [], errors = [];
   const proxyReached = Promise.withResolvers(), continueProxy = Promise.withResolvers();
   const authorization = Promise.withResolvers();
+  const firstInterview = Promise.withResolvers();
   let codexAuthorized = false;
   async function jsonServer(handle) {
     const server = await listen(async (req, res) => {
@@ -212,6 +223,11 @@ export async function fixtureServers(anchors, cleanup) {
     if (url.pathname.startsWith("/fixture/codex/")) return { authorized: codexAuthorized };
     const chat = url.pathname === "/v1/chat/completions";
     if (!chat) assert.equal(url.pathname, "/v1/responses");
+    if (chat && body.messages.length === 1 && body.messages[0].content === "Hi") {
+      assert.equal(body.max_completion_tokens ?? body.max_tokens, 1);
+      assert.ok([...keyFor.values()].some(key => headers.authorization === "Bearer " + key));
+      return { choices: [{ message: { content: "OK" } }] };
+    }
     const raw = chat ? body.messages.at(-1).content : body.input;
     const data = chat ? JSON.parse(raw.match(/^<untrusted_data>(.*)<\/untrusted_data>$/s)[1]
       .replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&")) : JSON.parse(raw);
@@ -226,6 +242,7 @@ export async function fixtureServers(anchors, cleanup) {
       else if (data.message.includes("解绑飞书机器人")) result = {tool:"unbind_feishu_app"};
       else throw Error("未配置的设置请求 " + data.message);
     } else if (data.roles) {
+      if (data.objective === "本机订阅协作") await firstInterview.promise;
       role = "local_grill"; bill = data.roles[0];
       result = { question: "请确认验收条件与以下基线证据。", nodes: ["飞书话题测试","本机订阅协作"].includes(data.objective) ? boundaries(bill,false,[]).slice(0,1) : boundaries(bill, second, anchors) };
     } else if (data.phase) {
@@ -283,7 +300,7 @@ export async function fixtureServers(anchors, cleanup) {
     deliveries.push({ platform, recipient, type, links, at: Date.now() });
     return reply;
   });
-  return { llm, im, turns, deliveries, errors, proxyReached: proxyReached.promise, releaseProxy: continueProxy.resolve,
+  return { llm, im, turns, deliveries, errors, proxyReached: proxyReached.promise, releaseProxy: continueProxy.resolve, releaseInterview: firstInterview.resolve,
     authorizeCodex() { codexAuthorized = true; authorization.resolve(); } };
 }
 

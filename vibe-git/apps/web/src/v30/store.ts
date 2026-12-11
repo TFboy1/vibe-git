@@ -1,7 +1,7 @@
 import { computed, nextTick, ref } from "vue";
 import { roles } from "./labels";
 import { defineStore } from "pinia";
-import type { v30 as V } from "@vibe-git/protocol";
+import { v30 as V } from "@vibe-git/protocol";
 
 type Verb = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 async function api<T>(path: string, method: Verb = "GET", body?: unknown, bearer?: string): Promise<T> {
@@ -22,6 +22,7 @@ export interface SpaceData {
   eventCursor: number;
   formerMemberNames?: Record<string, string>;
   canEditRoles: boolean;
+  isSpaceAdmin: boolean;
   canManageFeishu: boolean;
   ownershipReviews: { runId: string; taskId: string; title: string; headSha: string; paths: string[] }[];
   space: V.Space;
@@ -70,8 +71,16 @@ export const useVNext = defineStore("v30", () => {
     error = ref(""),
     busy = ref(false),
     live = ref(false);
-  const grilling = ref(false);
-  const assistantOpen = ref(false), replies = ref<V.AssistantReply[]>([]);
+  const selectedRun = computed(() => data.value?.runs.find(r => r.id === runId.value));
+  const assistantOpen = ref(false), replies = ref<(V.AssistantReply & { prompt: string })[]>([]);
+  const pendingChat = ref<{ channel: "run" | "assistant"; runId: string; input: string; step: string }>();
+  const negotiationStep = ref("");
+  async function chatTurn(channel: "run" | "assistant", input: string, work: () => Promise<unknown>) {
+    pendingChat.value = { channel, runId: runId.value, input, step: "助手正在思考..." };
+    const turn = pendingChat.value;
+    try { return await work(); }
+    finally { if (pendingChat.value === turn) pendingChat.value = undefined; }
+  }
   type Notice = { cursor: number; runId: string | null; text: string; read: boolean };
   const notices = ref<Notice[]>([]), toast = ref<Notice>(), unread = computed(() => notices.value.filter(n => !n.read).length);
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
@@ -86,15 +95,18 @@ export const useVNext = defineStore("v30", () => {
   async function askAssistant(message: string) {
     const space = spaceId.value;
     assistantOpen.value = true;
-    const result = await api<V.AssistantReply>(base.value + "/assistant", "POST", { message, ...(runId.value ? { runId: runId.value } : {}) });
-    if (space === spaceId.value) replies.value = [...replies.value.slice(-19), result];
+    const prompt = V.containsCredential(message) ? "已隐藏凭据" : message;
+    await chatTurn("assistant", prompt, async () => {
+      const result = await api<V.AssistantReply>(base.value + "/assistant", "POST", { message, ...(runId.value ? { runId: runId.value } : {}) });
+      if (space === spaceId.value) replies.value = [...replies.value.slice(-19), { ...result, prompt }];
+    });
   }
   async function assistantAction(reply: V.AssistantReply, approve: boolean | Record<string, string>) {
     const space = spaceId.value;
     const confirming = typeof approve === "boolean";
     const result = await api<V.AssistantReply>(base.value + (confirming ? "/assistant/confirm" : "/assistant/settings"), "POST",
       confirming ? { pendingId: reply.pendingAction!.pendingId, approve } : { form: reply.form, fields: approve });
-    if (space === spaceId.value) replies.value = replies.value.map(r => r === reply ? result : r);
+    if (space === spaceId.value) replies.value = replies.value.map(r => r === reply ? { ...result, prompt: r.prompt } : r);
   }
   const feishuConnected = ref<{ spaceId: string; sessionId: string }>();
   const inbox = ref<InboxItem[]>([]),
@@ -110,12 +122,16 @@ export const useVNext = defineStore("v30", () => {
   async function refresh() {
     const n = ++seq;
     if (!spaceId.value) return;
-    const [s, r, items] = await Promise.all([
+    const [s, items] = await Promise.all([
       api<SpaceData>(base.value),
-      runId.value ? api<RunData>(runBase.value) : undefined,
       api<InboxItem[]>(base.value + "/inbox")
     ]);
+    if (n !== seq) return;
+    const selected = s.runs.find(r => r.id === runId.value);
+    const participant = selected?.participantMemberIds.includes(s.member.id);
+    const r = participant ? await api<RunData>(runBase.value) : undefined;
     if (n === seq) {
+      if (!selected || (!participant && !s.isSpaceAdmin)) runId.value = "";
       inbox.value = items;
       data.value = s;
       detail.value = r;
@@ -126,6 +142,8 @@ export const useVNext = defineStore("v30", () => {
     clearTimeout(timer);
     clearTimeout(toastTimer);
     toast.value = undefined;
+    pendingChat.value = undefined;
+    negotiationStep.value = "";
     if (socket) {
       socket.onclose = null;
       socket.onmessage = socket.onopen = null;
@@ -159,6 +177,15 @@ export const useVNext = defineStore("v30", () => {
       }
       if (event.cursor <= position) return;
       position = event.cursor;
+      if (event.runId && event.runId === runId.value) {
+        const steps: Record<string, string> = { "index.lookup": "正在查证代码仓与历史规范…",
+          CLARIFY_QUERY: "正在向队友助手核对事实…", CONTRACT_DRAFT: "正在起草接口契约…" };
+        const step = steps[event.kind];
+        if (step) {
+          negotiationStep.value = step;
+          if (pendingChat.value?.runId === event.runId) pendingChat.value!.step = step;
+        } else if (event.kind === "negotiation.started" || event.kind === "run.aborted") negotiationStep.value = "";
+      }
       if (event.notice && event.notice.actorId !== data.value?.member.id) {
         const item = { cursor: position, runId: event.runId, text: event.notice.text, read: false };
         notices.value = [item, ...notices.value].slice(0, 60);
@@ -221,12 +248,14 @@ export const useVNext = defineStore("v30", () => {
   }
   async function selectRun(id: string) {
     assistantOpen.value = false;
+    negotiationStep.value = "";
     runId.value = id;
     detail.value = undefined;
     await refresh();
   }
   async function grill(input: string, mode: "fast" | "full") {
-    const me = data.value!.member;
+    const me = data.value!.member, path = runBase.value, id = runId.value;
+    const before = detail.value?.context.exchanges.length ?? 0;
     // Only interpret an explicit self-introduction on the untouched default profile.
     const introduced = input.match(
       /^(?:我是|我负责)(产品|设计|前端|后端|移动端|基建|测试|负责人)(?:开发|工程师|设计师)?(?=[，。！、,：:\s]|$)/
@@ -249,12 +278,9 @@ export const useVNext = defineStore("v30", () => {
         defaultDelegationMode: me.defaultDelegationMode
       });
     }
-    grilling.value = true;
-    try {
-      return await api<Exchange>(runBase.value + "/grill", "POST", { input, mode });
-    } finally {
-      grilling.value = false;
-    }
+    const exchange = await api<Exchange>(path + "/grill", "POST", { input, mode });
+    if (detail.value?.run.id === id && detail.value.context.exchanges.length === before) detail.value.context.exchanges.push(exchange);
+    return exchange;
   }
   function fail(e: unknown) {
     error.value = e instanceof Error ? e.message : String(e);
@@ -328,7 +354,7 @@ export const useVNext = defineStore("v30", () => {
   return {
     notices, unread, toast, markRead, assistantOpen, replies, askAssistant, assistantAction,
     feishuConnected,
-    grilling,
+    pendingChat, negotiationStep, chatTurn, selectedRun,
     grill,
     inbox,
     onlineIds,

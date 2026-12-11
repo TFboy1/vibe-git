@@ -11,7 +11,7 @@ const statement = ref(p.card.customOptionD?.statement ?? ""),
   selected = ref(p.card.recommendedOptionId);
 const id = computed(() => s.data!.member.id),
   base = computed(() => s.runBase + "/cards/" + p.card.id);
-const canAct = computed(() => cardNeedsMe(p.card, id.value));
+const canAct = computed(() => s.detail?.run.status === "AWAITING_DECISIONS" && cardNeedsMe(p.card, id.value));
 const canChoose = computed(() => !p.card.approverMemberIds.length || p.card.approverMemberIds.includes(id.value));
 const summary = computed(() =>
   p.card.summary

@@ -305,7 +305,8 @@ export const botInput = object({ memberId: str, appId: T.String({ pattern: "^cli
 export type FeishuChatSummary = Static<typeof FeishuChatSummary>;
 export const feishuTenantScopes = [
   "im:message", "im:message:send_as_bot", "im:message.p2p_msg:readonly",
-  "im:message.group_at_msg:readonly", "im:chat:readonly", "im:chat", "contact:user.base:readonly"
+  "im:message.group_at_msg:readonly", "im:chat:readonly", "im:chat", "contact:user.base:readonly",
+  "im:resource", "docx:document:readonly"
 ];
 export const FeishuDomain = choice("feishu", "lark");
 export const FeishuRegisterSession = object({
@@ -489,6 +490,7 @@ export const Run = object({
   createdAt: str,
   frozenAt: optional(nullable),
   completedAt: optional(nullable),
+  abortReason: optional(str),
   budget: BudgetState,
   rounds: T.Array(NegotiationRoundRecord),
   dispatchingRound: optional(T.Boolean()),

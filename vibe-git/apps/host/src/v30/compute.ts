@@ -45,7 +45,39 @@ export function endpoint(spec: V.ComputeBackendSpec) {
     throw badRequest("API 基址需要 HTTPS 或本机 HTTP 地址");
   return url.href.replace(/\/$/, "");
 }
-export const credentialInput = V.object({ provider: V.Provider, model: V.str, baseUrl: T.Optional(V.str), apiKey: V.str, makePrimary: T.Optional(T.Boolean()) });
+const credentialFields = { provider: V.Provider, model: V.str, baseUrl: T.Optional(V.str), apiKey: V.str };
+export const credentialTestInput = V.object(credentialFields);
+export const credentialInput = V.object({ ...credentialFields, makePrimary: T.Optional(T.Boolean()), verify: T.Optional(T.Boolean()) });
+// The pre-check uses the same model endpoint, headers and token parameter as real turns.
+function completion(transport: Transport, spec: V.ComputeBackendSpec, key: string, signal: AbortSignal,
+  limit: number, user: string, system?: string) {
+  const base = endpoint(spec), { provider, model } = spec;
+  let path = "/chat/completions", headers: Record<string, string> = { authorization: "Bearer " + key }, body: object;
+  if (provider === "anthropic") {
+    path = "/messages";
+    headers = { "x-api-key": key, "anthropic-version": "2023-06-01" };
+    body = { model, system, max_tokens: limit, messages: [{ role: "user", content: user }] };
+  } else if (provider === "google") {
+    path = "/models/" + encodeURIComponent(model!) + ":generateContent";
+    headers = { "x-goog-api-key": key };
+    body = { ...(system && { systemInstruction: { parts: [{ text: system }] } }), contents: [{ role: "user", parts: [{ text: user }] }],
+      generationConfig: { maxOutputTokens: limit, ...(system && { responseMimeType: "application/json" }) } };
+  } else {
+    body = { model, messages: [...(system ? [{ role: "system", content: system }] : []), { role: "user", content: user }],
+      ...(provider === "openai" ? { max_completion_tokens: limit } : { max_tokens: limit }),
+      ...(system && { response_format: { type: "json_object" } }) };
+  }
+  return transport(base + path, { method: "POST", headers: { ...headers, "content-type": "application/json" },
+    body: JSON.stringify(body), signal, redirect: "error" });
+}
+function providerError(status: number) {
+  const message = status === 401 || status === 403 ? "API Key 无效或没有权限，请检查密钥是否完整复制"
+    : status === 404 ? "接口地址或模型名不存在，请检查模型名及兼容接口是否包含 /v1"
+    : status === 402 || status === 429 ? "账号额度不足或触发限流，请检查供应商余额"
+    : status === 408 || status === 504 ? "连接超时或网络不可达，请检查 API 基址与本机网络"
+    : "模型服务暂时无法完成测试，请检查供应商、基址与模型设置";
+  return new DomainError(status >= 400 && status < 600 ? status : 502, "CAPABILITY_UNAVAILABLE", message);
+}
 export const backendInput = V.object({ kind: V.ComputeBackendSpec.properties.kind,
   orcaAgentId: T.Optional(V.str), orcaEnvironment: T.Optional(V.str), fallback: T.Boolean() });
 export function selectBackend(repo: Repository, m: V.Member, b: Static<typeof backendInput>) {
@@ -62,7 +94,7 @@ export function selectBackend(repo: Repository, m: V.Member, b: Static<typeof ba
   });
 }
 export class HostCompute {
-  private readonly pending = new Map<string, AbortController>();
+  private readonly pending = new Map<string, { runId: string; controller: AbortController }>();
   constructor(
     readonly repo: Repository,
     private readonly vault: Vault,
@@ -70,7 +102,32 @@ export class HostCompute {
     readonly index = new CentralIndex(repo),
     readonly codex = new LocalCodex()
   ) {}
-  bindCredential(actor: V.Member, b: Static<typeof credentialInput>) {
+  async testCredential(actor: V.Member, input?: Static<typeof credentialTestInput>) {
+    const member = this.repo.activeMember(actor.spaceId, actor.id);
+    const saved = this.repo.find("byok_configs", member.spaceId, member.id)
+      ?? [member.computeBackend.primary, member.computeBackend.fallback].find(s => s?.kind === "api_key" && s.credentialVaultRef);
+    if (!input && saved?.credentialVaultRef !== member.id) throw badRequest("请先输入或保存个人 API Key");
+    const spec: V.ComputeBackendSpec = input ? { kind: "api_key", provider: input.provider, model: input.model,
+      ...(input.baseUrl ? { baseUrl: input.baseUrl } : {}) } : saved!;
+    const key = input?.apiKey ?? this.vault.read(member.id);
+    const start = Date.now();
+    try {
+      const res = await completion(this.transport, spec, key, AbortSignal.timeout(10000), 1, "Hi");
+      if (!res.ok) {
+        await res.body?.cancel();
+        throw providerError(res.status);
+      }
+      const result = await res.json();
+      if (!(spec.provider === "google" ? result.candidates?.length : spec.provider === "anthropic" ? Array.isArray(result.content) : result.choices?.length))
+        throw providerError(502);
+      return { ok: true, latencyMs: Date.now() - start };
+    } catch (e) {
+      if (e instanceof DomainError) throw e;
+      throw providerError(e instanceof SyntaxError ? 502 : 504);
+    }
+  }
+  async bindCredential(actor: V.Member, b: Static<typeof credentialInput>) {
+    if (b.verify) await this.testCredential(actor, b);
     const m = this.repo.activeMember(actor.spaceId, actor.id);
     const spec: V.ComputeBackendSpec = { kind: "api_key", provider: b.provider, model: b.model,
       credentialVaultRef: m.id, ...(b.baseUrl ? { baseUrl: b.baseUrl } : {}) };
@@ -95,7 +152,10 @@ export class HostCompute {
     return { online, detail: online ? "已绑定" : "尚未绑定" };
   }
   async cancelTurn(id: string) {
-    this.pending.get(id)?.abort();
+    this.pending.get(id)?.controller.abort();
+  }
+  cancelRunTurns(runId: string) {
+    for (const turn of this.pending.values()) if (turn.runId === runId) turn.controller.abort();
   }
   used(runId: string) {
     return Number(
@@ -141,6 +201,11 @@ export class HostCompute {
       totalIn = 0,
       totalOut = 0;
     for (;;) {
+      if (run && req.actorRole !== "space_assistant") {
+        const current = this.repo.get("runs", spaceId, run.id);
+        if (current.status === "ABORTED" || !current.participantMemberIds.includes(memberId))
+          return { status: "failed", error: "议题已取消或参与人已调整" };
+      }
       const allow = history.length < maxSteps && req.readOnlyTools.length > 0;
       const timeoutMs = deadline - Date.now();
       if (timeoutMs <= 0 || remaining <= 0) return { status: "timeout", error: "工具回合预算已用完" };
@@ -265,7 +330,7 @@ export class HostCompute {
       .prepare("INSERT INTO v30_usage VALUES(?,?,?,?,?,?,?,?,?,?)")
       .run(req.turnId, req.runId, memberId, req.actorRole, provider, model, estimate, limit, "pending", now());
     const controller = new AbortController();
-    this.pending.set(rootId, controller);
+    this.pending.set(rootId, { runId: req.runId, controller });
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(timeout)]);
     let reportedUsage = false, status = "failed", input = estimate, output = limit;
     const success = (value: unknown): V.ComputeTurnResult => {
@@ -282,42 +347,10 @@ export class HostCompute {
         output = Math.min(limit, bytes);
         return success(value);
       }
-      const base = endpoint(spec), key = this.vault.read(memberId);
-      let path = "/chat/completions",
-        headers: Record<string, string> = { authorization: "Bearer " + key },
-        body: unknown;
-      if (provider === "anthropic") {
-        path = "/messages";
-        headers = { "x-api-key": key, "anthropic-version": "2023-06-01" };
-        body = { model, system, max_tokens: limit, messages: [{ role: "user", content: user }] };
-      } else if (provider === "google") {
-        path = "/models/" + encodeURIComponent(model) + ":generateContent";
-        headers = { "x-goog-api-key": key };
-        body = {
-          systemInstruction: { parts: [{ text: system }] },
-          contents: [{ role: "user", parts: [{ text: user }] }],
-          generationConfig: { maxOutputTokens: limit, responseMimeType: "application/json" }
-        };
-      } else {
-        body = {
-          model,
-          messages: [
-            { role: "system", content: system },
-            { role: "user", content: user }
-          ],
-          ...(provider === "openai" ? { max_completion_tokens: limit } : { max_tokens: limit }),
-          response_format: { type: "json_object" }
-        };
-      }
-      const response = await this.transport(base + path, {
-        method: "POST",
-        headers: { ...headers, "content-type": "application/json" },
-        body: JSON.stringify(body),
-        signal,
-        redirect: "error"
-      });
+      const response = await completion(this.transport, spec, this.vault.read(memberId), signal, limit, user, system);
       if (!response.ok) throw new Error();
       const json = await response.json();
+      signal.throwIfAborted();
       const raw =
         provider === "anthropic"
           ? json.content?.find((p: { type: string }) => p.type === "text")?.text

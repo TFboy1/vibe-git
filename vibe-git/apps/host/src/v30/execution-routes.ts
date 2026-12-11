@@ -136,7 +136,7 @@ export function executionRoutes(
     const m = me(q);
     return repo
       .list("runs", m.spaceId)
-      .filter((r) => r.participantMemberIds.includes(m.id))
+      .filter((r) => r.participantMemberIds.includes(m.id) && !["COMPLETED", "ABORTED"].includes(r.status))
       .flatMap((run) => {
         const msgs = repo.list("messages", run.id),
           spec = ["AWAITING_SIGNOFF", "OVERLAP_BLOCKED"].includes(run.status) ? specView(repo, run, m) : null;

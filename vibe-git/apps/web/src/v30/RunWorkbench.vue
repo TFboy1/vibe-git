@@ -8,6 +8,7 @@ import ExecutionPanel from "./ExecutionPanel.vue";
 import SpecPanel from "./SpecPanel.vue";
 import EvidenceLink from "./EvidenceLink.vue";
 import ChatComposer from "./ChatComposer.vue";
+import RunMenu from "./RunMenu.vue";
 import AssistantPanel from "./AssistantPanel.vue";
 const s = useVNext(),
   d = computed(() => s.detail!),
@@ -109,8 +110,9 @@ function anchors(n: V.BoundaryNode, e: Event) {
   }
 }
 function send(text: string) {
-  if (asks.value.length) return s.api(s.runBase + "/reply", "POST", { askId: answerId.value, answer: text });
-  return s.grill(text, d.value.context.exchanges.length >= 2 ? "full" : quick.value);
+  return s.chatTurn("run", text, () => asks.value.length
+    ? s.api(s.runBase + "/reply", "POST", { askId: answerId.value, answer: text })
+    : s.grill(text, d.value.context.exchanges.length >= 2 ? "full" : quick.value));
 }
 const stream = ref<HTMLElement>();
 watch(
@@ -125,11 +127,12 @@ watch(
   <div class="vn-run">
     <header class="vn-topic-head">
       <div class="vn-eyebrow"><i class="vn-dot"></i>{{ statuses[run.status] }}</div>
-      <h2>{{ run.title }}</h2>
+      <div class="vn-head"><h2>{{ run.title }}</h2><RunMenu :run="run" :trees="d.trees" /></div>
       <a v-if="s.detail?.feishuThread" class="vn-connected" target="_blank" rel="noopener noreferrer"
         :href="'https://applink.feishu.cn/client/chat/open?openChatId='+encodeURIComponent(s.detail.feishuThread.chatId)+'&messageId='+encodeURIComponent(s.detail.feishuThread.rootMessageId)">飞书话题同步中 ↗</a>
       <p v-if="run.objective !== run.title">{{ run.objective }}</p>
-      <ol class="vn-steps" aria-label="议题进度">
+      <p v-if="run.abortReason">取消原因：{{ run.abortReason }}</p>
+      <ol v-if="run.status !== 'ABORTED'" class="vn-steps" aria-label="议题进度">
         <li
           v-for="(title, i) in steps"
           :key="title"
@@ -166,7 +169,6 @@ watch(
             }}
           </div>
           <template v-if="!mine">
-            <div v-if="s.grilling" class="vn-bubble agent" role="status">助手正在整理你的想法…</div>
             <template v-for="(x, i) in d.context.exchanges" :key="i"
               ><div class="vn-bubble user">
                 <small>{{ me.displayName }}</small
@@ -264,8 +266,8 @@ watch(
             </button>
           </div>
         </template>
-        <div v-if="run.status === 'NEGOTIATING'" class="vn-bubble agent">
-          <small>协作助手 · 第 {{ run.currentRound }} 轮</small>AI 正在与队友的助手核对事实、整理分歧。
+        <div v-if="run.status === 'NEGOTIATING' && !s.pendingChat" class="vn-bubble agent">
+          <small>协作助手 · 第 {{ run.currentRound }} 轮</small><span :class="{ 'vn-thinking': !asks.length }" role="status">{{ asks.length ? '正在等待答复。' : s.negotiationStep || 'AI 正在与队友的助手核对事实、整理分歧。' }}</span>
           <button
             v-if="!asks.length"
             :disabled="s.busy || run.dispatchingRound"
@@ -308,14 +310,14 @@ watch(
           标记执行完成
         </button>
         <details v-if="d.spec && !['AWAITING_SIGNOFF', 'OVERLAP_BLOCKED'].includes(run.status)" class="vn-panel">
-          <summary>已签收的最终共识</summary>
+          <summary>{{ run.status === 'ABORTED' && !run.frozenAt ? '取消时的共识草案' : '已签收的最终共识' }}</summary>
           <SpecPanel :spec="d.spec" :id="'vn-signoff-' + d.spec.specHash" />
         </details>
         <details v-if="cards.length && run.status !== 'AWAITING_DECISIONS'" class="vn-panel">
-          <summary>已处理的决策</summary>
+          <summary>{{ run.status === 'ABORTED' ? '取消时的决策记录' : '已处理的决策' }}</summary>
           <DecisionPanel v-for="c in cards" :card="c" :id="'vn-decision-' + c.id" :key="c.id" />
         </details>
-        <details v-if="d.messages.length || run.status !== 'GRILLING'" :key="run.status" class="vn-panel vn-log">
+        <details v-if="d.messages.length || run.status !== 'GRILLING'" class="vn-panel vn-log">
           <summary>AI 协商明细日志</summary>
           <small
             >已用 {{ run.budget.usedTokens }} / {{ run.negotiationConfig.tokenBudget }} 个词元 · 最多
@@ -350,7 +352,7 @@ watch(
           </article>
           <p v-for="a in facts"><EvidenceLink :anchor="a" source /></p>
         </details>
-        <details v-if="mine && d.context.exchanges.length" class="vn-panel">
+        <details v-if="(mine || run.status === 'ABORTED') && d.context.exchanges.length" class="vn-panel">
           <summary>我的访谈记录</summary>
           <template v-for="(x, i) in d.context.exchanges" :key="i"
             ><p class="vn-bubble user">{{ x.input }}</p>

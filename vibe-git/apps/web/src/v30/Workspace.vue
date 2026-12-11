@@ -12,6 +12,7 @@ import AssistantPanel from "./AssistantPanel.vue";
 import MemberSettings from "./MemberSettings.vue";
 import GovernancePanel from "./GovernancePanel.vue";
 import RunWorkbench from "./RunWorkbench.vue";
+import RunMenu from "./RunMenu.vue";
 import KnowledgePanel from "./KnowledgePanel.vue";
 import "./vnext.css";
 const s = useVNext(),
@@ -173,7 +174,10 @@ async function pickRun(id: string) {
   showOwnership.value = "";
   if (s.runId !== id) await s.selectRun(id);
 }
-async function start(text: string) {
+function start(text: string) {
+  return s.chatTurn("run", text, () => startRun(text));
+}
+async function startRun(text: string) {
   const data = s.data!;
   const run = await s.api<V.Run>(s.base + "/runs", "POST", {
     title: options.title.trim() || Array.from(text.split("\n")[0]!).slice(0, 38).join(""),
@@ -187,6 +191,7 @@ async function start(text: string) {
   options.members = null;
   options.depends = [];
   options.parent = "";
+  if (s.pendingChat) s.pendingChat.runId = run.id;
   await s.selectRun(run.id);
   retry.value = text;
   await s.grill(text, "fast");
@@ -223,6 +228,12 @@ async function handle(item: (typeof todos.value)[number]) {
   s.focusTarget(item.kind, item.id);
 }
 const runName = (id: string) => s.data?.runs.find((r) => r.id === id)?.title ?? "议题";
+const topics = computed(() => {
+  const active: V.Run[] = [], history: V.Run[] = [];
+  for (const run of [...s.data?.runs ?? []].reverse())
+    (["COMPLETED", "ABORTED"].includes(run.status) ? history : active).push(run);
+  return { active, history };
+});
 </script>
 <template>
   <section class="vnext">
@@ -296,15 +307,20 @@ const runName = (id: string) => s.data?.runs.find((r) => r.id === id)?.title ?? 
           <h2>协作议题</h2>
           <p v-if="!s.data.runs.length" class="vn-muted">还没有议题</p>
           <button
-            v-for="r in [...s.data.runs].reverse()"
+            v-for="r in topics.active"
             :key="r.id"
             :aria-pressed="s.runId === r.id"
-            :disabled="s.busy || !r.participantMemberIds.includes(s.data.member.id)"
+            :disabled="s.busy || (!s.data.isSpaceAdmin && !r.participantMemberIds.includes(s.data.member.id))"
             @click="s.act(() => pickRun(r.id))"
           >
             <span>{{ r.title }}</span
             ><small><i class="vn-dot" :class="r.status.toLowerCase()"></i>{{ statuses[r.status] }}</small>
           </button>
+          <details v-if="topics.history.length" class="vn-history"><summary>历史议题（{{ topics.history.length }}）</summary>
+            <button v-for="r in topics.history" :key="r.id" :aria-pressed="s.runId === r.id"
+              :disabled="s.busy || (!s.data.isSpaceAdmin && !r.participantMemberIds.includes(s.data.member.id))"
+              @click="s.act(() => pickRun(r.id))"><span>{{ r.title }}</span><small>{{ statuses[r.status] }}</small></button>
+          </details>
         </nav>
         <section class="vn-members">
           <h2>
@@ -402,7 +418,7 @@ const runName = (id: string) => s.data?.runs.find((r) => r.id === id)?.title ?? 
           议题已创建，首条消息尚未送达。<button
             @click="
               s.act(async () => {
-                await s.grill(retry, 'fast');
+                await s.chatTurn('run', retry, () => s.grill(retry, 'fast'));
                 retry = '';
               })
             "
@@ -411,9 +427,14 @@ const runName = (id: string) => s.data?.runs.find((r) => r.id === id)?.title ?? 
           </button>
         </div>
         <RunWorkbench v-if="s.detail" :key="s.detail.run.id" />
-        <div v-else-if="!s.runId" class="vn-new-chat">
+        <div v-else-if="s.selectedRun && s.data.isSpaceAdmin && !s.selectedRun.participantMemberIds.includes(s.data.member.id)" class="vn-run">
+          <header class="vn-topic-head"><small>{{ statuses[s.selectedRun.status] }}</small><div class="vn-head">
+            <h2>{{ s.selectedRun.title }}</h2><RunMenu :run="s.selectedRun" /></div><p>{{ s.selectedRun.objective }}</p></header>
+          <AssistantPanel v-if="s.assistantOpen" /><ChatComposer placeholder="询问空间助手…" />
+        </div>
+        <div v-else-if="!s.runId || s.pendingChat" class="vn-new-chat">
           <AssistantPanel v-if="s.assistantOpen" />
-          <template v-else>
+          <template v-else-if="!s.pendingChat">
           <div class="vn-chat-label"><Icon name="agent" :size="17" /> 协作助手</div>
           <div class="vn-welcome">
             <div class="vn-mark"><Icon name="agent" :size="32" /></div>

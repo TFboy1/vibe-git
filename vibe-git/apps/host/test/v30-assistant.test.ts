@@ -43,11 +43,11 @@ async function setup() {
 }
 
 describe("空间设置助手", () => {
-  it("无模型时即刻返回六类设置、当前快照及邀请链接；通过成员提交回执统计实时进度", async () => {
+  it("无模型时即刻返回设置指南、当前快照及邀请链接；通过成员提交回执统计实时进度", async () => {
     const f=await setup();
     for (const text of ["/help","/帮助","有哪些设置","你能帮我做什么？"]) {
       const help=await f.ask(text);
-      expect(help.sections.map((s:{title:string})=>s.title)).toEqual(["成员与邀请","我的角色与 AI","代码仓与 PRD","飞书机器人与协商群","规范导出","权限与通知"]);
+      expect(help.sections.map((s:{title:string})=>s.title)).toEqual(["议题管理","成员与邀请","我的角色与 AI","代码仓与 PRD","飞书机器人与协商群","规范导出","权限与通知"]);
       for (const section of help.sections) {
         expect(section.description.length).toBeGreaterThan(6);
         for (const example of [section.example, ...section.more]) expect(V.isSettingsMessage(example),example).toBe(true);
@@ -98,7 +98,7 @@ describe("空间设置助手", () => {
     await f.act("开启 RBAC",{tool:"configure_rbac",rbacEnabled:true});
     await f.act("将周宁设为只读",{tool:"configure_rbac",memberId:f.peer.id,role:"viewer"});
     await f.ask("/invite",f.other,403);
-    expect((await f.ask("/help",f.other)).sections).toHaveLength(6);
+    expect((await f.ask("/help",f.other)).sections).toHaveLength(7);
     await f.act("同步仓库",{tool:"sync_repo_mirrors"},f.other,403);
     await f.act("移出林远",{tool:"remove_member",memberId:f.member.id},f.other,403);
     await f.act("关闭权限控制",{tool:"configure_rbac",rbacEnabled:false},f.other,403);

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { v30 as V } from "@vibe-git/protocol";
 import Icon from "../components/Icon.vue";
 import { useVNext } from "./store";
@@ -32,12 +32,28 @@ function select(p: (typeof presets)[number]) {
   baseUrl.value = p.url;
   advanced.value = !p.model;
 }
-async function bind() {
-  await s.api(s.base + "/me/credential", "PUT", {
-    provider: preset.value.type, model: model.value, apiKey: key.value, makePrimary: true,
-    ...(preset.value.type === "openai_compatible" ? { baseUrl: baseUrl.value } : {})
-  });
-  key.value = "";
+const diagnostic = ref<{ ok: boolean; text: string }>(), testing = ref(false);
+const fields = computed(() => ({ provider: preset.value.type, model: model.value, apiKey: key.value,
+  ...(preset.value.type === "openai_compatible" ? { baseUrl: baseUrl.value } : {}) }));
+const savedSelected = computed(() => saved.value?.credentialVaultRef && preset.value.type === saved.value.provider
+  && model.value === saved.value.model && (preset.value.type !== "openai_compatible" || baseUrl.value === saved.value.baseUrl));
+watch(fields, () => { diagnostic.value = undefined; });
+async function testKey() {
+  testing.value = true;
+  diagnostic.value = undefined;
+  try {
+    const result = await s.api<{ latencyMs: number }>(s.base + "/me/credential/test", "POST", key.value ? fields.value : {});
+    diagnostic.value = { ok: true, text: "连接成功 · 延迟 " + result.latencyMs + "ms" };
+  } catch (e) { diagnostic.value = { ok: false, text: (e as Error).message }; }
+  finally { testing.value = false; }
+}
+async function bind(verify: boolean) {
+  testing.value = verify;
+  try {
+    await s.api(s.base + "/me/credential", "PUT", { ...fields.value, makePrimary: true, verify });
+    key.value = "";
+  } catch (e) { diagnostic.value = { ok: false, text: (e as Error).message }; }
+  finally { testing.value = false; }
 }
 let generation = 0, poll: ReturnType<typeof setTimeout> | undefined;
 async function refresh(action: "status" | "login" | "cancel" = "status") {
@@ -82,7 +98,8 @@ async function activate() {
       <button :aria-pressed="mode === 'key'" @click="mode = 'key'"><Icon name="link" /> 个人 API Key</button>
     </div>
     <p v-if="error" role="alert" class="vn-error">{{ error }} <button @click="refresh()">重新检测</button></p>
-    <form v-if="mode === 'key'" class="ai-body" @submit.prevent="s.act(bind)">
+    <form v-if="mode === 'key'" class="ai-body" @submit.prevent="s.act(() => bind(true))">
+      <fieldset class="ai-key-fields" :disabled="testing || s.busy">
       <div class="vn-presets" role="group" aria-label="AI 服务">
         <button v-for="p in presets" :key="p.name" type="button" :aria-pressed="preset.name === p.name" @click="select(p)">{{ p.name }}</button>
       </div>
@@ -93,7 +110,14 @@ async function activate() {
         <label>模型<input v-model.trim="model" required /></label>
         <label v-if="preset.type === 'openai_compatible'">API 基址<input required type="url" v-model.trim="baseUrl" /></label>
       </details>
-      <button class="primary" :disabled="s.busy">{{ props.setupPage ? '连接并进入工作区' : '使用个人 API Key' }}</button>
+      <p v-if="testing || diagnostic" role="status" :class="['ai-diagnostic', { success: diagnostic?.ok, failure: diagnostic?.ok === false }]">
+        {{ testing ? '正在测试连接…' : diagnostic?.text }}</p>
+      <div class="ai-actions">
+        <button type="button" :disabled="!key && !savedSelected || !model || (preset.type === 'openai_compatible' && !baseUrl)" @click="testKey">测试连接</button>
+        <button class="primary">{{ props.setupPage ? '连接并进入工作区' : '使用个人 API Key' }}</button>
+        <button v-if="diagnostic?.ok === false && key" type="button" @click="s.act(() => bind(false))">仍要保存</button>
+      </div>
+      </fieldset>
     </form>
     <div v-else-if="state" class="ai-body">
       <template v-if="!state.localHostAllowed || state.status === 'unavailable'">
@@ -136,6 +160,12 @@ async function activate() {
 .ai-modes button { flex: 1 1 auto; padding: 10px; border-color: transparent; }
 .ai-modes button[aria-pressed="true"] { background: var(--vn-tint); color: var(--vn-green); border-color: #b9d4c2; }
 .ai-body { padding: clamp(16px, 3vw, 28px); }
+.ai-key-fields { border: 0; padding: 0; margin: 0; min-width: 0; }
+.ai-key-fields .ai-actions { margin-top: 14px; }
+.ai-key-fields .ai-actions .primary { margin: 0; }
+.ai-diagnostic { margin: 12px 0 0; }
+.ai-diagnostic.success { color: var(--vn-green); }
+.ai-diagnostic.failure { color: #a3392c; }
 .ai-body label { margin: 18px 0 12px; }
 .ai-status, .ai-actions, .ai-code { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .ai-status { font-weight: 650; }

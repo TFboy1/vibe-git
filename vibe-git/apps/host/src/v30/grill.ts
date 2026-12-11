@@ -64,6 +64,7 @@ export async function interview(
   if (run.status !== "GRILLING" || repo.find("grills", run.id, member.id)) throw invalidState("边界已经冻结");
   if (mode === "fast" && facts.exchanges.length >= 2)
     throw invalidState("快速模式最多两轮，可以编辑后冻结或切换完整模式");
+  repo.event(run.spaceId, run.id, "index.lookup", run.id);
   const result = await adapter.executeTurn(member.id, {
     actorRole: "local_grill",
     runId: run.id,
@@ -95,8 +96,9 @@ export async function interview(
   for (const node of result.structuredOutput.nodes) node.supportingAnchors.forEach((a) => assertAnchor(repo, run, a));
   const exchange = { mode, input, ...result.structuredOutput };
   return repo.atomic(() => {
+    const current = repo.get("runs", run.spaceId, run.id);
     if (
-      repo.get("runs", run.spaceId, run.id).status !== "GRILLING" ||
+      current.status !== "GRILLING" || current.objective !== run.objective || !current.participantMemberIds.includes(member.id) ||
       repo.find("grills", run.id, member.id) ||
       history(repo, run, member).length !== facts.exchanges.length
     )

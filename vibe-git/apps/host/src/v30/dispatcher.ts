@@ -71,6 +71,7 @@ export class Dispatcher {
       );
   }
   private finish(run: V.Run, j: V.NegotiationDispatchJob, result: V.ComputeTurnResult) {
+    if (this.run(run.id).status === "ABORTED") return { status: "failed", error: "议题已取消" } as const;
     j.result = result;
     this.save(
       run,

@@ -13,7 +13,7 @@ import { Type as T } from "@sinclair/typebox";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { v30 as V } from "@vibe-git/protocol";
 import { badRequest, forbidden, invalidState } from "../domain/errors.js";
-import { HostCompute, credentialInput, type Transport } from "./compute.js";
+import { HostCompute, credentialInput, credentialTestInput, type Transport } from "./compute.js";
 import { LocalCodex, localHostAllowed, type CodexHooks } from "./codex-local.js";
 import { Vault } from "./vault.js";
 import { createMirror, updateMirror, Mirrors } from "./mirror.js";
@@ -38,7 +38,7 @@ import { freeze, sign, specView } from "./spec.js";
 const spacePath = "/spaces/:spaceId",
   runPath = spacePath + "/runs/:runId",
   cardPath = runPath + "/cards/:cardId";
-import { createRun, runInput } from "./create-run.js";
+import { cancelInput, createRun, runInput, runPatch, updateRun } from "./create-run.js";
 const profile = V.MemberProfile;
 const sessionName = (id: string) => "vg30_" + id;
 const cookies = (request: FastifyRequest) =>
@@ -237,7 +237,13 @@ export async function routes(
       p = check(profile, q.body);
     return updateProfile(repo, m, p);
   });
-  app.put<Path>(spacePath + "/me/credential", async (q) => {
+  app.post<Path>(spacePath + "/me/credential/test", async (q, reply) => {
+    reply.header("Cache-Control", "no-store");
+    const input = check(T.Union([credentialTestInput, V.object({})]), q.body ?? {});
+    return adapter.testCredential(me(q), "apiKey" in input ? input : undefined);
+  });
+  app.put<Path>(spacePath + "/me/credential", async (q, reply) => {
+    reply.header("Cache-Control", "no-store");
     return adapter.bindCredential(me(q), check(credentialInput, q.body));
   });
   const codexPath = spacePath + "/me/codex";
@@ -284,6 +290,7 @@ export async function routes(
       space: repo.get("spaces", "", s),
       member: m,
       canEditRoles: !permissions.rbacEnabled || permissions.roles[m.id] === "space_admin",
+      isSpaceAdmin: permissions.roles[m.id] === "space_admin",
       canManageFeishu: permissions.roles[m.id] === "space_admin",
       ownershipReviews: ownershipInbox(repo, m),
       members: repo.activeMembers(s),
@@ -354,6 +361,8 @@ export async function routes(
     const member = me(q);
     return createRun(repo, member, check(runInput, q.body));
   });
+  app.patch<Path>(runPath, async q => updateRun(repo, me(q), q.params.runId, check(runPatch, q.body)));
+  app.post<Path>(runPath + "/cancel", async q => engine.cancel(me(q), q.params.runId, check(cancelInput, q.body ?? {}).reason));
   app.get<Path>(runPath, async (q) => {
     const { member, run } = session(q);
     const tasks = repo.list("tasks", run.id), config = feishu.config(run.spaceId);

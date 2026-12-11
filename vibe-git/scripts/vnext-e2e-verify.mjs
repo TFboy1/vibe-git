@@ -85,6 +85,16 @@ async function mutate(page, button, suffix, method = "POST") {
   assert.ok(res.ok(), method + " " + suffix + " -> " + res.status() + " " + (json.error ?? ""));
   return json;
 }
+async function checkPending(page, input, path, send) {
+  const gate = Promise.withResolvers();
+  await page.route("**/api/v30/spaces/*" + path, async route => { await gate.promise; await route.continue(); }, { times: 1 });
+  const response = send();
+  try {
+    await visible(page.locator(".vn-pending-chat .user").getByText(input, { exact: true }));
+    await visible(page.locator(".vn-pending-chat").getByRole("status").filter({ hasText: "助手正在思考..." }));
+  } finally { gate.resolve(); }
+  return response;
+}
 async function shot(page, file, target) {
   await page.evaluate(() => document.fonts.ready);
   if (target) await target.evaluate(el => el.scrollIntoView({block:"start"}));
@@ -184,7 +194,11 @@ async function walkthrough() {
     await visible(label(p,"对话消息"));
     assert.equal(await p.locator(".ai-setup,.vn-connect,.vn-ai-pill").count(), 0);
     await label(p,"对话消息").fill("本机订阅协作");
-    const exchange = await mutate(p,btn(p,"发送"),"/grill");
+    const [exchange] = await Promise.all([
+      checkPending(p, "本机订阅协作", "/runs", () => mutate(p,btn(p,"发送"),"/grill")),
+      visible(p.locator(".vn-pending-chat").getByText("正在查证代码仓与历史规范…")).finally(fx.releaseInterview)
+    ]);
+    await p.locator(".vn-pending-chat").waitFor({ state: "hidden" });
     assert.equal(exchange.nodes[0].statement, "已有用户保持登录");
     const tree = await mutate(p,btn(p,"确认我的想法"),"/grill/freeze");
     const run = await mutate(p,btn(p,"让 AI 自动对齐"),"/negotiate");
@@ -194,6 +208,23 @@ async function walkthrough() {
     assert.equal(tree.ownerMemberId, member.id);
     assert.deepEqual([...new Set(fx.turns.filter(t => t.model === "host-codex-fixture").map(t => t.role))].sort(),
       ["coordinator", "local_grill", "member_proxy"]);
+    await p.getByLabel("管理议题").click();
+    await btn(p,"修改标题").click();
+    await label(p,"议题标题").fill("订阅协作归档");
+    const renamed = await mutate(p,btn(p,"保存"),"/runs/"+run.id,"PATCH");
+    assert.equal(renamed.title, "订阅协作归档");
+    await visible(p.getByRole("heading", { name: renamed.title }));
+    await p.getByLabel("管理议题").click();
+    await btn(p,"取消此议题").click();
+    const canceled = await mutate(p,btn(p,"确认取消议题"),"/cancel");
+    assert.equal(canceled.status, "ABORTED");
+    const archive = p.locator(".vn-history");
+    await visible(archive.getByText("历史议题（1）"));
+    assert.equal(await archive.evaluate(el => el.open), false);
+    assert.equal(await archive.getByRole("button", { name: /订阅协作归档/ }).isVisible(), false);
+    await archive.locator("summary").click();
+    await visible(archive.getByRole("button", { name: /订阅协作归档/ }));
+    out("Web 首条消息在建题请求前显示，WebSocket 更新查证进度；改名与确认取消后议题进入折叠历史");
     await settings(p,"我的资料与 AI 算力");
     await btn(p,"个人 API Key").click();
     await label(p,"个人 API Key").fill(keyFor.get("pm"));
@@ -248,6 +279,11 @@ async function walkthrough() {
     const key=label(p,"个人 API Key");
     assert.equal(await key.getAttribute("type"),"password");
     await key.fill(keyFor.get(role));
+    if (role === "pm") {
+      const test = await mutate(p,btn(p,"测试连接"),"/me/credential/test");
+      assert.equal(test.ok, true);
+      await visible(p.getByRole("status").filter({ hasText: "连接成功 · 延迟 " + test.latencyMs + "ms" }));
+    }
     const bound=await mutate(p,btn(p,"连接并进入工作区"),"/me/credential","PUT");
     assert.equal(bound.masked,"••••••••");
     await key.waitFor({state:"hidden"});
@@ -267,6 +303,10 @@ async function walkthrough() {
     await btn(p,"个人 API Key").click();
     await visible(p.getByPlaceholder("••••••••"));
     assert.equal(await key.inputValue(),"");
+    if (role === "pm") {
+      assert.ok((await mutate(p,btn(p,"测试连接"),"/me/credential/test")).ok);
+      out("AI 面板显示连接延迟，校验后保存，新密钥与已保存凭据均可测试");
+    }
     await expand(p,"研发本地连接");
     users[role].token=(await mutate(p,btn(p,"生成个人 CLI 凭证"),"/me/cli-token")).token;
     await closeSettings(p);
@@ -298,7 +338,9 @@ async function walkthrough() {
     await label(page, "对话消息").fill(message);
     return mutate(page, btn(page, "发送"), "/assistant");
   }
-  assert.equal((await chat(p, "有哪些设置")).sections.length, 6);
+  const guide = await checkPending(p, "有哪些设置", "/assistant", () => chat(p, "有哪些设置"));
+  assert.ok(guide.sections.some(s => s.title === "议题管理"));
+  await p.locator(".vn-pending-chat").waitFor({ state: "hidden" });
   await visible(p.getByRole("heading",{name:"空间设置指南"}));
   const inviteReply = await chat(p, "/invite");
   await btn(p, "复制邀请链接").click();
@@ -391,8 +433,9 @@ async function walkthrough() {
     for (const u of members) {
       if (u!==pm) {
         await selectRun(u,run.title);
-        await label(u.p,"对话消息").fill("我是"+roleName[u.role]+"，请核对会话续期范围及验收证据。");
-        await mutate(u.p,btn(u.p,"发送"),"/grill");
+        const input = "我是"+roleName[u.role]+"，请核对会话续期范围及验收证据。";
+        await label(u.p,"对话消息").fill(input);
+        await checkPending(u.p, input, "/runs/*/grill", () => mutate(u.p,btn(u.p,"发送"),"/grill"));
       }
       await visible(btn(u.p,"确认我的想法"));
       assert.equal(await u.p.getByLabel("节点 ID",{exact:true}).first().isVisible(),false);
@@ -415,7 +458,7 @@ async function walkthrough() {
           await bar.getByRole("button",{name:/周宁/}).click();
           await visible(bar.getByText("周宁的确认边界"));
           await bar.getByRole("button",{name:/周宁/}).click();
-          assert.equal((await mutate(p,btn(p,"/help"),"/assistant")).sections.length, 6);
+          assert.ok((await mutate(p,btn(p,"/help"),"/assistant")).sections.some(s => s.title === "议题管理"));
           await visible(p.locator(".vn-help-grid").last());
           assert.ok(Number(await p.locator(".vn-bell summary b").innerText()) > 0);
           await shot(p,"12-assistant-help-progress");
@@ -447,6 +490,7 @@ async function walkthrough() {
         // The remote member sees this query before the initiating browser gets its HTTP response.
         await expand(be.p,"AI 协商明细日志");
         await visible(timeline.getByText(/询问事实/));
+        await visible(p.getByRole("status").filter({ hasText: "正在向队友助手核对事实…" }));
         await shot(be.p, "03-grill-negotiation");
         await bounded(fx.proxyReached, "member_proxy HTTP");
         await delay(imWindowMs + 1100); // include a full aggregation window and the Host's 1 s dispatcher tick
@@ -701,7 +745,7 @@ async function walkthrough() {
   await btn(p, "回答助手提问 →").click();
   await visible(p.locator(".vn-bubble.agent").filter({hasText:"请你确认发布窗口。"}));
   await label(p, "对话消息").fill("发布窗口定在周五下午。");
-  await mutate(p, btn(p, "发送"), "/reply");
+  await checkPending(p, "发布窗口定在周五下午。", "/runs/*/reply", () => mutate(p, btn(p, "发送"), "/reply"));
   const answered = await get("/runs/" + askRun.id);
   const ask = answered.messages.find(m => m.kind === "ASK_HUMAN");
   assert.ok(answered.messages.some(m => m.inReplyToId === ask.id && m.kind === "HUMAN_REPLY" && m.body === "发布窗口定在周五下午。"));
@@ -799,8 +843,9 @@ async function walkthrough() {
   fsBot.historyMessages.length=0;
   await label(p,"允许群里其他外部 AI 机器人直接回复参与协商").check();
   await until(async()=>(await getFS("/feishu/config")).allowExternalAgentReplies,"relay enabled");
-  function dm(text){ fsBot.send("im.message.receive_v1",{sender:{sender_type:"user",sender_id:{open_id:"ou_pm"}},
-    message:{message_id:"om_"+crypto.randomUUID(),message_type:"text",chat_type:"p2p",content:JSON.stringify({text})}}); }
+  function sendDm(type, content){ fsBot.send("im.message.receive_v1",{sender:{sender_type:"user",sender_id:{open_id:"ou_pm"}},
+    message:{message_id:"om_"+crypto.randomUUID(),message_type:type,chat_type:"p2p",content:JSON.stringify(content)}}); }
+  const dm = text => sendDm("text", {text});
   const clickCard = (value, form_value = {}) => fsBot.send("card.action.trigger",{operator:{open_id:"ou_pm"},action:{value,form_value}});
   for (const text of ["你好", "菜单"]) {
     const count = welcome.updates.length;
@@ -825,10 +870,18 @@ async function walkthrough() {
   const transitions = () => card.updates.map(u => [u.method, u.content.header.title.content]);
   assert.deepEqual(transitions(), [["POST","正在思考 · 飞书话题测试"], ["PATCH","整理我的想法 · 飞书话题测试"]]);
   assert.equal(fsBot.messages.filter(m => m.recipient === "ou_pm").length, 2);
-  dm("/help");
+  sendDm("post", { zh_cn: { content: [[{tag:"text",text:"/help"}]] } });
   const help = await until(()=>fsBot.messages.find(m => m.content.header?.title.content.includes("/help")), "Feishu help");
   assert.ok(JSON.stringify(help.content).includes("代码仓与 PRD"));
   assert.equal((await getFS("")).runs.length, 1);
+  fsBot.resources.set("file_wave_a", Buffer.from("# 发布验收\n验收窗口\n## 最晚时间\n当天十八点前确认。"));
+  sendDm("file", {file_name:"发布验收.md",file_key:"file_wave_a"});
+  await until(() => fsBot.messages.some(m => JSON.stringify(m.content).includes("已导入文档「发布验收.md」，拆分为 2 个章节")), "Feishu file confirmation");
+  const result = await getFS("/docs/feishu-file:file_wave_a/sections");
+  assert.equal(result[1].citation, "feishu-file:file_wave_a@1#sec1.1");
+  sendDm("image", {image_key:"img_fixture"});
+  await until(() => fsBot.messages.some(m => m.type === "text" && m.content.text.includes("暂时还看不懂图片/语音消息")), "unsupported DM reply");
+  out("飞书富文本指令、Markdown 文件下载并索引两个章节、图片私聊回复均已送达");
   const confirm=feishuButtons(card).find(b=>b.value.action==="grill_freeze");
   const bind=card.content.elements.flatMap(e=>e.elements??[]).find(b=>b.value?.action==="bind_ai").value;
   fsBot.send("card.action.trigger",{operator:{open_id:"ou_pm"},action:{value:bind,form_value:{key:keyFor.get("pm")}}});

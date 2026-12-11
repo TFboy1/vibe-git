@@ -10,10 +10,16 @@ const useAssistant = computed(() => s.assistantOpen || !p.send || V.isSettingsMe
 const locked = computed(() => s.busy || (p.disabled && !useAssistant.value));
 async function submit() {
   if (locked.value || !text.value.trim()) return;
+  const input = text.value.trim(), assistant = useAssistant.value;
+  text.value = "";
   await s.act(async () => {
-    if (useAssistant.value) await s.askAssistant(text.value.trim());
-    else await p.send!(text.value.trim());
-    text.value = "";
+    try {
+      if (assistant) await s.askAssistant(input);
+      else await p.send!(input);
+    } catch (e) {
+      if (!text.value) text.value = input;
+      throw e;
+    }
   });
 }
 function key(e: KeyboardEvent) {
@@ -24,6 +30,10 @@ function key(e: KeyboardEvent) {
 }
 </script>
 <template>
+  <div v-if="s.pendingChat && s.pendingChat.runId === s.runId && (s.pendingChat.channel === 'assistant') === s.assistantOpen" class="vn-pending-chat">
+    <p class="vn-bubble user">{{ s.pendingChat.input }}</p>
+    <p class="vn-bubble agent vn-thinking" role="status">{{ s.pendingChat.step }}</p>
+  </div>
   <form class="vn-composer" @submit.prevent="submit">
     <textarea v-model="text" :placeholder="s.assistantOpen || !send ? '询问空间设置，或输入 /status 查看进度…' : placeholder" aria-label="对话消息" rows="2" @keydown="key" />
     <div class="vn-compose-foot">

@@ -900,3 +900,24 @@
     margin-bottom: 12px;
   }
 }
+.vn-history { margin-top: 8px; }
+.vn-history > summary { cursor: pointer; font-size: 13px; padding: 8px 6px; color: var(--vn-muted); }
+.vn-pending-chat { width: min(100%, 840px); margin: 0 auto; padding: 6px 14px; max-height: 35vh; overflow-y: auto; }
+.vn-pending-chat .vn-bubble { margin-block: 6px; width: fit-content; }
+.vn-pending-chat .user { margin-left: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.vn-thinking::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+  background: var(--vn-green); margin-right: 8px; animation: vn-pulse 1.2s ease-in-out infinite alternate; }
+@keyframes vn-pulse { to { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) { .vn-thinking::before { animation: none; } }
+.vn-run-menu { position: relative; flex: none; }
+.vn-run-menu > summary { cursor: pointer; list-style: none; padding: 2px 12px; border-radius: 7px; font-weight: 700; }
+.vn-run-menu > summary::-webkit-details-marker { display: none; }
+.vn-run-menu[open] > summary, .vn-run-menu > summary:hover { background: var(--vn-tint); }
+.vn-run-pop { position: absolute; z-index: 5; right: 0; top: 100%; min-width: 164px; max-width: min(300px, 80vw);
+  padding: 10px; border: 1px solid var(--vn-line); border-radius: 10px; background: white; box-shadow: 0 6px 18px #1939291a; }
+.vn-run-pop > button { display: block; width: 100%; border: 0; text-align: left; padding: 8px; }
+.vn-run-pop form { min-width: 215px; }
+.vn-run-pop fieldset { max-height: 42vh; overflow: auto; border: 0; padding: 0; }
+.vn-run-pop fieldset label { display: flex; gap: 8px; align-items: center; }
+.vn-run-pop fieldset input { width: auto; }
+.vn-run-pop .vn-actions { justify-content: flex-end; margin-top: 8px; }

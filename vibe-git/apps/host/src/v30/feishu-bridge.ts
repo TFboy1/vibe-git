@@ -8,6 +8,7 @@ import {
   apiOrigin,
   authenticateEvent,
   FeishuApi,
+  messageText,
   officialWs,
   vaultId,
   type EventBody,
@@ -41,6 +42,8 @@ export const configInput = T.Partial(
 );
 const watched = new Set([
   "run.created",
+  "run.participant_added",
+  "run.participants_updated",
   "grill.frozen",
   "negotiation.started",
   "CLARIFY_QUERY",
@@ -78,7 +81,7 @@ export class FeishuBridge {
     private factory: WsFactory = officialWs, registerApp?: RegisterApp
   ) {
     this.registration = new FeishuRegisterManager(this, registerApp);
-    this.assistant = new SpaceAssistant(repo, engine.adapter, mirrors, exporter, this, gateway);
+    this.assistant = new SpaceAssistant(repo, engine, mirrors, exporter, this, gateway);
     this.workflow = new FeishuWorkflow(repo, engine, vault, exporter, (s) => this.api(s), this.assistant);
     repo.bus.on("workflow", this.observe);
     this.timer = setInterval(() => this.tick(), 10000).unref();
@@ -358,8 +361,8 @@ export class FeishuBridge {
         : { message: event.message, sender: event.sender };
     const work: Work = { type: "in", kind, event: clean };
     let dmText = "";
-    if (clean.message?.chat_type === "p2p" && clean.message.message_type === "text") {
-      try { dmText = JSON.parse(clean.message.content).text ?? ""; } catch { /* The workflow validates malformed messages. */ }
+    if (clean.message?.chat_type === "p2p") {
+      try { dmText = messageText(clean.message, config.botOpenId).text; } catch { /* The workflow validates malformed messages. */ }
     }
     const sensitive = ["bind_ai", "assistant_form"].includes(clean.action?.value?.action)
       || (typeof dmText === "string" && (/^绑定\s/.test(dmText) || V.isSettingsMessage(dmText)));

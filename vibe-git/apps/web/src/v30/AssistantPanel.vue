@@ -19,7 +19,9 @@ async function save(reply: V.AssistantReply, event: Event) {
     <header class="vn-head"><h3>空间助手</h3><button type="button" @click="s.assistantOpen = false">返回议题</button></header>
     <div class="vn-assistant-scroll" ref="stream" aria-live="polite">
       <p v-if="!s.replies.length">输入设置请求，或点 /help 查看可用指令。</p>
-      <article v-for="(r, i) in s.replies" :key="i" class="vn-assistant-reply">
+      <template v-for="(r, i) in s.replies" :key="i">
+      <p class="vn-bubble user">{{ r.prompt }}</p>
+      <article class="vn-assistant-reply">
         <h3 v-if="r.sections">空间设置指南</h3>
         <p class="vn-response-text">{{ r.text }}</p>
         <div v-if="r.sections" class="vn-help-grid">
@@ -40,6 +42,7 @@ async function save(reply: V.AssistantReply, event: Event) {
           </label><button class="primary" :disabled="s.busy">保存设置</button>
         </form>
       </article>
+      </template>
     </div>
   </section>
 </template>

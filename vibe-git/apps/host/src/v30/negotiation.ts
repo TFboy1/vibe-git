@@ -2,6 +2,8 @@ import { Type as T, type Static } from "@sinclair/typebox";
 import { v30 as V } from "@vibe-git/protocol";
 import { badRequest, DomainError, forbidden, invalidState } from "../domain/errors.js";
 import { auditBudget } from "./governance.js";
+import { afterCommit } from "../db/database.js";
+import { managedRun } from "./create-run.js";
 import { BudgetStop, readOnlyTools, type HostCompute } from "./compute.js";
 import { Dispatcher, WaitingForRunner } from "./dispatcher.js";
 import { checkBoundaries } from "./guardrails.js";
@@ -122,6 +124,38 @@ export class Negotiator {
     this.timers.clear();
     await this.dispatcher.close();
     await Promise.allSettled(this.background);
+  }
+  cancel(member: V.Member, id: string, reason?: string) {
+    return this.repo.atomic(() => {
+      const run = managedRun(this.repo, member, id, true);
+      run.status = "ABORTED";
+      run.completedAt = now();
+      if (reason) run.abortReason = reason.trim();
+      delete run.dispatchingRound;
+      delete run.waitingSince;
+      delete run.roundBaseline;
+      for (const job of this.repo.list("dispatch_jobs", id)) {
+        if (job.status === "COMPLETED") continue;
+        this.repo.put("dispatch_jobs", id, job.id, { ...job, status: "COMPLETED", updatedAt: now(),
+          result: { status: "failed", error: "议题已取消" } });
+      }
+      this.repo.db.prepare("UPDATE v30_usage SET status='stopped_estimated' WHERE runId=? AND status='pending'").run(id);
+      run.budget.usedTokens = this.adapter.used(id);
+      this.repo.put("runs", member.spaceId, id, run);
+      this.repo.event(member.spaceId, id, "run.aborted", id);
+      afterCommit(this.repo.db, () => {
+        clearTimeout(this.timers.get(id));
+        this.timers.delete(id);
+        this.adapter.cancelRunTurns(id);
+      });
+      return run;
+    });
+  }
+  // A sponsor may rename or cancel the run while an external turn is in flight.
+  private currentRun(run: V.Run) {
+    const current = this.repo.get("runs", run.spaceId, run.id);
+    run.title = current.title;
+    return current;
   }
   private scheduleDeadline(run: V.Run) {
     if (this.closing || run.waitingSince || this.timers.has(run.id)) return;
@@ -247,15 +281,20 @@ export class Negotiator {
                 await this.dispatch(run, a, origin, i);
                 done(i);
               } catch (e) {
+                if (this.currentRun(run).status === "ABORTED") return;
                 if (e instanceof WaitingForRunner || e instanceof BudgetStop) throw e;
                 this.rejectTurn(run, e, origin);
                 done(i);
               }
             })
           );
+          const current = this.currentRun(run);
+          if (current.status === "ABORTED") return current;
           const failures = results.filter((r) => r.status === "rejected");
           if (failures.length) throw (failures.find((f) => f.reason instanceof BudgetStop) ?? failures[0]!).reason;
         } catch (e) {
+          const current = this.currentRun(run);
+          if (current.status === "ABORTED") return current;
           if (e instanceof AwaitingHuman) {
             this.persist(run, "round.awaiting_human");
             return run;
@@ -387,6 +426,7 @@ export class Negotiator {
       maxTokens: 3000,
       timeoutMs: Math.min(run.negotiationConfig.timeBudgetMs, 60000)
     });
+    if (this.currentRun(run).status === "ABORTED") throw invalidState("议题已取消");
     if (result.status === "ask_human" && result.humanAsk && actorRole === "coordinator") {
       const job = this.repo.get("dispatch_jobs", run.id, run.id + "." + run.currentRound + "." + step);
       if (!job.askId)
