@@ -434,10 +434,15 @@ export class FeishuBridge {
           const open =
             work.event.operator?.open_id ??
             (work.event.message?.chat_type === "p2p" ? work.event.sender?.sender_id?.open_id : undefined);
-          if (open)
-            await this.api(space)
-              .send(open, "open_id", "text", { text: message })
-              .catch(() => {});
+          if (open) {
+            if (work.event.message?.chat_type === "p2p")
+              this.workflow.rememberDmChat(c, open, work.event.message?.chat_id, true);
+            else if (work.event.context?.open_chat_id)
+              this.workflow.rememberDmChat(c, open, work.event.context?.open_chat_id, false);
+            await this.workflow.sendDmText(c, open, message).catch((err) => {
+              console.warn("[feishu] dm text failed:", err instanceof Error ? err.message : String(err));
+            });
+          }
           return result;
         }
       })
@@ -503,7 +508,9 @@ export class FeishuBridge {
         .all()) {
         const c = this.config(String(row.spaceId));
         if (c.enabled && c.appId === row.appId)
-          await this.workflow.flushCard(c, String(row.target)).catch(() => {});
+          await this.workflow.flushCard(c, String(row.target)).catch((e) => {
+            console.warn("[feishu] card retry failed:", row.target, e instanceof Error ? e.message : String(e));
+          });
       }
       // Feishu can omit bot-authored messages from subscriptions. Read only threads with open runner jobs.
       for (const c of this.configs().filter(

@@ -88,6 +88,27 @@ export class FeishuWorkflow {
       .prepare("SELECT openId FROM v30_feishu_bindings WHERE spaceId=? AND appId=? AND memberId=?")
       .get(c.spaceId, c.appId, id)?.openId as string | undefined;
   }
+  rememberDmChat(c: V.FeishuBridgeConfig, open: string, chatId: unknown, overwrite = true) {
+    const id = textOf(chatId);
+    if (!id.startsWith("oc_") || id === c.agentRelayChatId) return;
+    const key = "dmchat:" + c.appId + ":" + open;
+    const sql = overwrite
+      ? "INSERT INTO v30_feishu_events(spaceId,id,data) VALUES(?,?,?) ON CONFLICT(spaceId,id) DO UPDATE SET data=excluded.data"
+      : "INSERT INTO v30_feishu_events(spaceId,id,data) VALUES(?,?,?) ON CONFLICT(spaceId,id) DO NOTHING";
+    this.repo.db.prepare(sql).run(c.spaceId, key, JSON.stringify({ chatId: id }));
+  }
+  private dmTarget(c: V.FeishuBridgeConfig, open: string): { id: string; type: "chat_id" | "open_id" } {
+    if (open.startsWith("oc_")) return { id: open, type: "chat_id" };
+    const row = this.repo.db
+      .prepare("SELECT data FROM v30_feishu_events WHERE spaceId=? AND id=?")
+      .get(c.spaceId, "dmchat:" + c.appId + ":" + open);
+    const chatId = row ? textOf(JSON.parse(String(row.data)).chatId) : "";
+    return chatId.startsWith("oc_") ? { id: chatId, type: "chat_id" } : { id: open, type: "open_id" };
+  }
+  sendDmText(c: V.FeishuBridgeConfig, open: string, text: string) {
+    const dest = this.dmTarget(c, open);
+    return this.apiFor(c.spaceId).send(dest.id, dest.type, "text", { text });
+  }
   // Both callers bind inside the transaction that consumes the authorization.
   bindMember(space: string, appId: string, memberId: string, open: string) {
     const member = this.repo.activeMember(space, memberId);
@@ -138,12 +159,13 @@ export class FeishuWorkflow {
         const current = JSON.parse(String(row.pending));
         if (row.messageId) await api.patch(String(row.messageId), current);
         else {
+          const dest = this.dmTarget(c, String(row.recipient));
           const sent = await api.send(
-            String(row.recipient),
-            "open_id",
+            dest.id,
+            dest.type,
             "interactive",
             current,
-            hash(key).slice(0, 40)
+            hash(key + (dest.type === "chat_id" ? ":" + dest.id : "")).slice(0, 40)
           );
           db.prepare("UPDATE v30_feishu_cards SET messageId=? WHERE spaceId=? AND target=?").run(
             sent.message_id,
@@ -179,7 +201,9 @@ export class FeishuWorkflow {
     // Retry the delivery independently of the interview, approval or billing operation.
     const delivery = this.flushCard(c, target);
     if (requireDelivery) await delivery;
-    else await delivery.catch(() => {});
+    else await delivery.catch((e) => {
+      console.warn("[feishu] card delivery failed:", target, e instanceof Error ? e.message : String(e));
+    });
   }
   private async withFeedback(c: V.FeishuBridgeConfig, member: V.Member, target: string, waiting: object,
     work: () => Promise<object>, failed: (message: string) => object) {
@@ -427,8 +451,9 @@ export class FeishuWorkflow {
     const open = textOf(sender.sender_id?.open_id);
     if (!open || open === c.botOpenId || sender.sender_type !== "user") return;
     const dm = m.chat_type === "p2p", { text, mentioned } = messageText(m, c.botOpenId);
+    if (dm) this.rememberDmChat(c, open, m.chat_id, true);
     if (!dm && !mentioned) return;
-    const reply = (text: string) => this.apiFor(c.spaceId).send(open, "open_id", "text", { text });
+    const reply = (text: string) => this.sendDmText(c, open, text);
     if (!["text", "post", "file"].includes(m.message_type)) {
       if (dm) await reply("暂时还看不懂图片/语音消息，可以直接发文字、富文本，或直接发 .md / .txt 需求文档给我。");
       return;
@@ -496,9 +521,7 @@ export class FeishuWorkflow {
       if (selected) {
         return this.answer(c, member, selected.run, selected.msg.id, text);
       } else
-        await this.apiFor(c.spaceId).send(open, "open_id", "text", {
-          text: "你有多个待答问题。请引用对应的问题卡片回复，或在卡片上提交答案。"
-        });
+        await this.sendDmText(c, open, "你有多个待答问题。请引用对应的问题卡片回复，或在卡片上提交答案。");
       return;
     }
     const grilling = all.filter(r => r.status === "GRILLING");
@@ -514,9 +537,7 @@ export class FeishuWorkflow {
       return this.deliver(c, member.id, "onboard", onboardCard(member, state));
     }
     if (!run && state.topicRunId !== null && grilling.length && !openRuns.length) {
-      await this.apiFor(c.spaceId).send(open, "open_id", "text", {
-        text: "你已确认本轮想法。其余参与人确认后，助手会自动开始协商。"
-      });
+      await this.sendDmText(c, open, "你已确认本轮想法。其余参与人确认后，助手会自动开始协商。");
       return;
     }
     const fresh = state.topicRunId === null;
@@ -716,6 +737,7 @@ export class FeishuWorkflow {
       fields = event.action?.form_value ?? {},
       open = textOf(event.operator?.open_id);
     if (!open || !textOf(v?.action)) throw badRequest("卡片操作缺少成员或操作类型");
+    this.rememberDmChat(c, open, event.context?.open_chat_id, false);
     const member = await this.enroll(c, open, event.operator.name);
     if (v.memberId !== member.id) throw forbidden("这张卡片未分派给你");
     if (["assistant_form", "assistant_confirm", "assistant_cancel"].includes(v.action)) {

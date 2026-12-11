@@ -111,7 +111,7 @@ const frame = protobuf.parse(`syntax="proto2"; message Header {required string k
 export async function fakeFeishu() {
   const messages = [], requests = [], historyMessages = [], secret = "fake-"+randomUUID(), token = randomUUID();
   const codes = new Map(), groups = [], invitedBots = [], invitedUsers = [];
-  const resources = new Map(), cloudDocs = new Map();
+  const resources = new Map(), cloudDocs = new Map(), blockOpenIds = new Set();
   const socket = new WebSocketServer({noServer:true});
   const server = createServer(async (req,res) => {
     const url = new URL(req.url,"http://localhost"), raw = await text(req);
@@ -172,9 +172,11 @@ export async function fakeFeishu() {
         msg.content=JSON.parse(body.content);
         msg.updates.push({method:"PATCH",content:msg.content,at:performance.now()});
       } else result.code=3;
+    } else if (url.searchParams.get("receive_id_type") === "open_id" && blockOpenIds.has(body.receive_id)) {
+      result = { code: 230101, msg: "Sending messages to users is temporarily unavailable." };
     } else {
       const msg={id:"om_"+randomUUID(),root:url.pathname.endsWith("/reply")?url.pathname.split("/").at(-2):null,
-        recipient:body.receive_id,type:body.msg_type,content:JSON.parse(body.content)};
+        recipient:body.receive_id,receiveIdType:url.searchParams.get("receive_id_type"),type:body.msg_type,content:JSON.parse(body.content)};
       msg.updates=[{method:"POST",content:msg.content,at:performance.now()}];
       messages.push(msg);
       result.data={message_id:msg.id,...(msg.root || msg.recipient==="oc_relay"?{thread_id:"omt_"+(msg.root??msg.id)}:{})};
@@ -189,7 +191,7 @@ export async function fakeFeishu() {
     const headers=Object.entries({type:"event",message_id:id,sum:"1",seq:"0"}).map(([key,value])=>({key,value}));
     [...socket.clients][0].send(frame.encode({seq:1,log:1,service:1,method:1,headers,payload:Buffer.from(JSON.stringify(body))}).finish());
   }
-  return {origin:"http://127.0.0.1:"+server.address().port,secret,requests,messages,historyMessages,groups,invitedBots,invitedUsers,resources,cloudDocs,send,
+  return {origin:"http://127.0.0.1:"+server.address().port,secret,requests,messages,historyMessages,groups,invitedBots,invitedUsers,resources,cloudDocs,blockOpenIds,send,
     confirmScan(url) {
       const user = new URL(url).searchParams.get("user_code");
       const code = [...codes.values()].find(c => c.user === user);

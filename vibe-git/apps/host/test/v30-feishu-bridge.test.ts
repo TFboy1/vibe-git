@@ -17,12 +17,13 @@ afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
   vi.restoreAllMocks();
 });
-type Wire = { id: string; recipient?: string; root?: string; content: EventBody; updates: { method: string; content: EventBody }[] };
+type Wire = { id: string; recipient?: string; receiveIdType?: string | null; root?: string; content: EventBody; updates: { method: string; content: EventBody }[] };
 interface Fake {
   historyMessages: EventBody[];
   groups: EventBody[];
   invitedBots: EventBody[];
   invitedUsers: EventBody[];
+  blockOpenIds: Set<string>;
   origin: string;
   secret: string;
   messages: Wire[];
@@ -950,5 +951,77 @@ describe("飞书双向协作", () => {
       .map((e) => e.text.content)
       .join("");
     expect(text).toBe(canonicalText);
+  });
+  it("飞书 open_id 触发 230101 限制时改走私聊 P2P chat_id 发送卡片与文本，并自动补发待发卡片", async () => {
+    const f = await setup();
+    await f.config();
+    await f.call("/feishu/connect", "POST");
+    f.fake.blockOpenIds.add("ou_teammate");
+
+    // 1. 首次收到带真实 P2P chat_id (oc_...) 的私聊消息，即使 open_id 返回 230101，仍能通过 chat_id 成功发出三问引导卡
+    await f.push(msgType, {
+      sender: { sender_type: "user", sender_id: { open_id: "ou_teammate" } },
+      message: {
+        message_id: randomUUID(),
+        chat_type: "p2p",
+        chat_id: "oc_p2p_teammate",
+        message_type: "text",
+        content: JSON.stringify({ text: "拆分这份初版方案给两个人协作" })
+      }
+    });
+    const onboardWire = f.fake.messages.find(m => m.recipient === "oc_p2p_teammate");
+    expect(onboardWire?.receiveIdType).toBe("chat_id");
+    expect(buttons(onboardWire!.content).some(b => b.value?.action === "onboard_confirm")).toBe(true);
+    const pendingRows = f.db
+      .prepare("SELECT messageId, pending FROM v30_feishu_cards WHERE spaceId=? AND recipient=?")
+      .all(f.space.id, "ou_teammate");
+    expect(pendingRows).toHaveLength(1);
+    expect(pendingRows[0]?.messageId).toBe(onboardWire!.id);
+    expect(pendingRows[0]?.pending).toBeNull();
+
+    // 2. 不支持的消息类型（如图片）走文本提示也应路由到 P2P chat_id
+    await f.push(msgType, {
+      sender: { sender_type: "user", sender_id: { open_id: "ou_teammate" } },
+      message: {
+        message_id: randomUUID(),
+        chat_type: "p2p",
+        chat_id: "oc_p2p_teammate",
+        message_type: "image",
+        content: JSON.stringify({ image_key: "img_1" })
+      }
+    });
+    expect(
+      f.fake.messages.some(
+        m => m.recipient === "oc_p2p_teammate" && m.receiveIdType === "chat_id" && typeof m.content?.text === "string"
+      )
+    ).toBe(true);
+
+    // 3. 模拟升级前遗留的一张未发出卡片（无 chat_id 映射时因 230101 滞留在 pending）
+    f.fake.blockOpenIds.add("ou_legacy");
+    await f.push(msgType, dm("ou_legacy", "老消息暂存"));
+    const stuck = f.db
+      .prepare("SELECT target, messageId, pending FROM v30_feishu_cards WHERE spaceId=? AND recipient=?")
+      .get(f.space.id, "ou_legacy");
+    expect(stuck?.messageId).toBeNull();
+    expect(stuck?.pending).toBeTruthy();
+
+    // 队友再次发私聊带回真实 P2P chat_id，滞留卡片自动用 chat_id 补发成功
+    await f.push(msgType, {
+      sender: { sender_type: "user", sender_id: { open_id: "ou_legacy" } },
+      message: {
+        message_id: randomUUID(),
+        chat_type: "p2p",
+        chat_id: "oc_p2p_legacy",
+        message_type: "text",
+        content: JSON.stringify({ text: "你好" })
+      }
+    });
+    const recoveredWire = f.fake.messages.find(m => m.recipient === "oc_p2p_legacy");
+    expect(recoveredWire?.receiveIdType).toBe("chat_id");
+    const cleared = f.db
+      .prepare("SELECT messageId, pending FROM v30_feishu_cards WHERE spaceId=? AND recipient=?")
+      .get(f.space.id, "ou_legacy");
+    expect(cleared?.messageId).toBe(recoveredWire!.id);
+    expect(cleared?.pending).toBeNull();
   });
 });
