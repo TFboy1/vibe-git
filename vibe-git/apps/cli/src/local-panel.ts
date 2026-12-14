@@ -89,6 +89,10 @@ export async function startLocalPanel(config: ClientConfig, controls: { busy(): 
       if ((sessions.get(session) ?? 0) <= Date.now()) return json(res, 403, { error: "请先在本机运行 vibe-git open" });
       if (!["GET", "HEAD"].includes(req.method ?? "") && req.headers.origin !== origin) return json(res, 403, { error: "跨站请求被拒绝" });
       if (projects.isSwitching()) return json(res, 409, { error: "项目正在切换，请稍后操作" });
+      if (req.method === "GET" && url.pathname === "/vnext") {
+        res.writeHead(302, { location: new URL("/vnext", config.hostUrl).href, "cache-control": "no-store" });
+        res.end(); return;
+      }
       if (url.pathname === "/api/local/startup" && req.method === "GET") return json(res, 200, await startupStatus({ ...config }));
       if (url.pathname === "/api/local/projects" && req.method === "GET") return json(res, 200, await projects.list());
       if (url.pathname === "/api/local/projects/pick" && req.method === "POST") {

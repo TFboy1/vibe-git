@@ -1,0 +1,241 @@
+Vibe-Git vNext Phase 3 | TFboy1/vnext-dev | base 85bf1f869552b98f6505c9b166a1c6aa3f09842b
+UTC 2026-12-10T04:30:19.3724532Z | Node v24.21.0 | npm 11.19.0 | git version 2.55.0.windows.5 | Windows
+Live HTTP + in-memory SQLite, real temporary Git repositories, injected BYOK, Codex and Orca executors. Vitest maximum workers: 2. Browser acceptance reserved for the user.
+Initial build detected a static Node paths import in the shared browser bundle. Built-ins now load only at ownership-check time; final verification follows.
+
+$ npm run typecheck
+
+> @vibe-git/vibe-git@0.20.0 pretypecheck
+> npm run build -w @vibe-git/protocol && npm run build -w @vibe-git/host
+
+
+> @vibe-git/protocol@0.1.0 build
+> tsc -p tsconfig.build.json
+
+
+> @vibe-git/host@0.1.0 build
+> tsc -p tsconfig.build.json
+
+
+> @vibe-git/vibe-git@0.20.0 typecheck
+> npm run typecheck --workspaces --if-present
+
+
+> @vibe-git/cli@0.20.0 typecheck
+> tsc -p tsconfig.json --noEmit
+
+
+> @vibe-git/host@0.1.0 typecheck
+> tsc -p tsconfig.json --noEmit
+
+
+> @vibe-git/web@0.1.0 typecheck
+> vue-tsc --noEmit
+
+
+> @vibe-git/protocol@0.1.0 typecheck
+> tsc -p tsconfig.json --noEmit
+
+Exit code: 0
+
+$ npm run test
+
+> @vibe-git/vibe-git@0.20.0 pretest
+> npm run build -w @vibe-git/protocol
+
+
+> @vibe-git/protocol@0.1.0 build
+> tsc -p tsconfig.build.json
+
+
+> @vibe-git/vibe-git@0.20.0 test
+> npm run test -w @vibe-git/host && npm run test -w @vibe-git/cli && vitest run apps/web/test
+
+
+> @vibe-git/host@0.1.0 test
+> vitest run test
+
+
+ RUN  v3.2.7 C:/Users/86150/orca/workspaces/vibe-git/vnext-dev/vibe-git/apps/host
+
+ ✓ test/v30-phase2.test.ts (6 tests) 8574ms
+   ✓ 真实双仓与 PRD → 事实先查 → 主持和成员查证 → 接口契约与共签 → 冻结推送 ADR  4688ms
+   ✓ 增量镜像、签名 webhook、历史行号、修订隔离、精确检索回退与读取边界  2693ms
+   ✓ 结构清单识别跨语言声明，单次同步持久化归一化向量  965ms
+ ✓ test/v30-phase1.test.ts (10 tests) 10955ms
+   ✓ Phase 1 四成员 Web 协议闭环 > 个人访谈 → 有界协商与 HARD 拦截 → D 方案共签与两次反提 → 单一签收稿、ADR、WS 续传  1769ms
+   ✓ 信封加密独立 DEK、持久 KEK、历史凭据轮换与身份绑定  1011ms
+   ✓ 三级授权让步消解软冲突，仅原文旁挂个人 Diff，第三轮停止  1060ms
+   ✓ 并发签收快照不可覆盖新修订，重新签收后建立 ADR 继承链  1049ms
+   ✓ 硬护栏 token  996ms
+   ✓ 硬护栏 time  1110ms
+   ✓ 硬护栏 warning  981ms
+   ✓ 硬护栏 invalid  961ms
+   ✓ 硬护栏 rounds  999ms
+   ✓ ASK_HUMAN 仅本人答复，原始 HARD 不可变；策略矩阵与领域主责  1017ms
+ ✓ test/v20.test.ts (18 tests) 2905ms
+   ✓ Vibe-Git v0.20 Host > 空闲作业轮询保持长连接，直到客户端断开  499ms
+   ✓ Vibe-Git v0.20 Host > 长变更分片摘要后才发起轻检，单个审核输入不越预算  325ms
+ ✓ test/agile.test.ts (54 tests) 6064ms
+ ✓ test/coordination.test.ts (17 tests) 2142ms
+ ✓ test/workspace.test.ts (8 tests) 1169ms
+   ✓ 轻量快照不传历史正文，旧 bootstrap 保持完整；游标分页稳定且详情按需读取  340ms
+ ✓ test/v30-phase3.test.ts (11 tests) 1050ms
+   ✓ 独立扇出、在线 Runner、跨成员拒绝、重复完成幂等  481ms
+ ✓ test/v21-contract.test.ts (5 tests) 1014ms
+ ✓ test/migrations.test.ts (3 tests) 498ms
+   ✓ 迁移前备份，保留 ID、版本和原始 JSON，重启不重复导入  326ms
+
+ Test Files  9 passed (9)
+      Tests  132 passed (132)
+   Start at  12:30:55
+   Duration  24.23s (transform 948ms, setup 0ms, collect 9.17s, tests 34.37s, environment 3ms, prepare 1.11s)
+
+
+> @vibe-git/cli@0.20.0 pretest
+> npm run build -w @vibe-git/host
+
+
+> @vibe-git/host@0.1.0 build
+> tsc -p tsconfig.build.json
+
+
+> @vibe-git/cli@0.20.0 test
+> vitest run test
+
+
+ RUN  v3.2.7 C:/Users/86150/orca/workspaces/vibe-git/vnext-dev/vibe-git/apps/cli
+
+ ✓ test/v30-mcp-guardrails.test.ts (3 tests) 5294ms
+   ✓ 真实 Git + HTTP 内存 Host + stdio JSON-RPC 九工具闭环  5252ms
+ ✓ test/local-workspace.test.ts (4 tests) 5081ms
+   ✓ 独立项目工作区 > 在新目录自动建立 main 与初始提交，保留已有源码为未跟踪文件  1887ms
+   ✓ 独立项目工作区 > 选择目录不会初始化 Git，初始化时拒绝嵌套仓库与安装目录  1715ms
+   ✓ 独立项目工作区 > 本机票据页面先绑定目录，再通过独立接口初始化 Git  880ms
+   ✓ 独立项目工作区 > 同机不同端口的本机面板保留各自的登录会话  597ms
+ ✓ test/evidence.test.ts (2 tests) 3513ms
+   ✓ 本地只读代码证据 > 分工摘要包含冻结入口、模型和组件引用，不包含实现值  854ms
+   ✓ 本地只读代码证据 > 大仓库只上传受限摘要，工作树改变后指纹也改变  2657ms
+ ✓ test/codex-model.test.ts (4 tests) 2607ms
+   ✓ Vibe-Git 本机默认模型 > 独立保存并跨项目读取，继承默认时显示具体模型，拒绝未知模型  389ms
+   ✓ Vibe-Git 本机默认模型 > 审核显式传递模型并输出真实事件，运行中的作业不跟随后续设置变化  743ms
+   ✓ Vibe-Git 本机默认模型 > App Server 对话共用本机默认，同时保留明确的本次覆盖  309ms
+   ✓ Vibe-Git 本机默认模型 > 受管开发的 CLI 和 App Server 都传递本机默认模型  1165ms
+ ✓ test/logging.test.ts (11 tests) 493ms
+ ✓ test/projects.test.ts (7 tests) 20614ms
+   ✓ 独立项目连接 > 切换新项目并切回，恢复原身份和 API 配置，返回值不暴露凭据  4119ms
+   ✓ 独立项目连接 > 新项目启动失败时恢复旧服务、身份和配置  2137ms
+   ✓ 独立项目连接 > 运行作业、过期项目标识和非法目录都不会停止旧服务  2408ms
+   ✓ 独立项目连接 > 切换互斥，失败恢复连接后允许再次切换  2800ms
+   ✓ 独立项目连接 > 成员不能通过新目录创建队长房间  1436ms
+   ✓ 独立项目连接 > 迟到的旧项目读取不能把新身份写进旧连接记录  3217ms
+   ✓ 独立项目连接 > 真实 HTTP 与 SQLite 房间切换后内容隔离，切回恢复原计划与节点  4496ms
+ ✓ test/agile-ai.test.ts (17 tests) 149ms
+ ✓ test/preferences.test.ts (2 tests) 117ms
+ ✓ test/local-stream.test.ts (1 test) 119ms
+ ✓ test/task-revision-draft.test.ts (6 tests) 109ms
+ ✓ test/host-data.test.ts (1 test) 39ms
+ ✓ test/git-command.test.ts (2 tests) 21ms
+ ✓ test/startup.test.ts (4 tests) 29ms
+ ✓ test/codex-command.test.ts (3 tests) 20ms
+ ✓ test/config.test.ts (1 test) 13ms
+
+ Test Files  15 passed (15)
+      Tests  68 passed (68)
+   Start at  12:31:27
+   Duration  25.54s (transform 1.16s, setup 0ms, collect 6.91s, tests 38.22s, environment 3ms, prepare 2.03s)
+
+
+ RUN  v3.2.7 C:/Users/86150/orca/workspaces/vibe-git/vnext-dev/vibe-git
+
+ ✓ apps/web/test/store.test.ts (6 tests) 19ms
+
+ Test Files  1 passed (1)
+      Tests  6 passed (6)
+   Start at  12:31:54
+   Duration  1.37s (transform 267ms, setup 0ms, collect 894ms, tests 19ms, environment 0ms, prepare 178ms)
+
+Exit code: 0
+
+$ npm run build
+
+> @vibe-git/vibe-git@0.20.0 build
+> npm run build -w @vibe-git/protocol && npm run build -w @vibe-git/host && npm run build -w @vibe-git/cli && npm run build -w @vibe-git/web
+
+
+> @vibe-git/protocol@0.1.0 build
+> tsc -p tsconfig.build.json
+
+
+> @vibe-git/host@0.1.0 build
+> tsc -p tsconfig.build.json
+
+
+> @vibe-git/cli@0.20.0 build
+> tsc -p tsconfig.build.json
+
+
+> @vibe-git/web@0.1.0 build
+> vue-tsc --noEmit && vite build
+
+vite v7.3.6 building client environment for production...
+transforming...
+✓ 1373 modules transformed.
+rendering chunks...
+computing gzip size...
+dist-agile/index.html                                                                     0.60 kB │ gzip:   0.43 kB
+dist-agile/assets/ProjectsView-CfYhg5L4.css                                               0.36 kB │ gzip:   0.21 kB
+dist-agile/assets/Workspace-CdyrSkXe.css                                                  2.23 kB │ gzip:   0.94 kB
+dist-agile/assets/index-Cgr9WVF3.css                                                    108.05 kB │ gzip:  20.31 kB
+dist-agile/assets/history-T4WZGgag.js                                                     0.60 kB │ gzip:   0.39 kB
+dist-agile/assets/ActionMenu.vue_vue_type_script_setup_true_lang-D3ILdOzh.js              2.06 kB │ gzip:   1.05 kB
+dist-agile/assets/TaskAssignment.vue_vue_type_script_setup_true_lang-CcUP-MdT.js          2.07 kB │ gzip:   1.22 kB
+dist-agile/assets/TaskChangeComparison.vue_vue_type_script_setup_true_lang-Ci9NBqTe.js    2.51 kB │ gzip:   1.06 kB
+dist-agile/assets/CodeView-Zn_Iadb6.js                                                    2.52 kB │ gzip:   1.29 kB
+dist-agile/assets/PlanWizard.vue_vue_type_script_setup_true_lang-DX2ZeXSx.js              3.78 kB │ gzip:   1.90 kB
+dist-agile/assets/PullRequestsView-ppETJB9N.js                                            5.10 kB │ gzip:   2.58 kB
+dist-agile/assets/RoomView-bWmT23gk.js                                                    7.67 kB │ gzip:   3.43 kB
+dist-agile/assets/RequirementsView-B1AoKRMq.js                                           11.54 kB │ gzip:   4.82 kB
+dist-agile/assets/AgentsView-Bsy9u4uB.js                                                 17.94 kB │ gzip:   7.77 kB
+dist-agile/assets/SettingsView-BshiDCZ-.js                                               26.12 kB │ gzip:   9.65 kB
+dist-agile/assets/ChangesView-9NZ5eX7U.js                                                39.52 kB │ gzip:  13.02 kB
+dist-agile/assets/ProjectsView-DtV9puHg.js                                               48.52 kB │ gzip:  16.38 kB
+dist-agile/assets/Workspace-Drr4kVyP.js                                                  53.44 kB │ gzip:  16.78 kB
+dist-agile/assets/index-DM9Cl1PO.js                                                     326.70 kB │ gzip: 112.30 kB
+dist-agile/assets/FlowStatus.vue_vue_type_script_setup_true_lang-yfnoAhia.js            645.85 kB │ gzip: 201.74 kB
+✓ built in 7.95s
+Exit code: 0
+Built CLI stdio smoke passed: initialize + tools/list (vibe_run_context, vibe_grill_prepare, vibe_grill_submit, vibe_inbox_list, vibe_spec_read, vibe_task_pull, vibe_task_flag_followup, vibe_task_report_blocker, vibe_task_verify_and_done).
+
+Changed and created files (M = modified, A = added)
+A	evidence/v30-phase3-verification.txt
+M	vibe-git/apps/cli/package.json
+M	vibe-git/apps/cli/src/index.ts
+A	vibe-git/apps/cli/src/v30-client.ts
+A	vibe-git/apps/cli/src/v30-mcp.ts
+A	vibe-git/apps/cli/src/v30-orca.ts
+A	vibe-git/apps/cli/src/v30-runner.ts
+A	vibe-git/apps/cli/src/v30-verify.ts
+A	vibe-git/apps/cli/test/v30-mcp-guardrails.test.ts
+M	vibe-git/apps/host/src/v30/compute.ts
+M	vibe-git/apps/host/src/v30/decisions.ts
+A	vibe-git/apps/host/src/v30/dispatcher.ts
+A	vibe-git/apps/host/src/v30/execution-routes.ts
+M	vibe-git/apps/host/src/v30/git-export.ts
+M	vibe-git/apps/host/src/v30/grill.ts
+A	vibe-git/apps/host/src/v30/guardrails.ts
+M	vibe-git/apps/host/src/v30/negotiation.ts
+M	vibe-git/apps/host/src/v30/repository.ts
+M	vibe-git/apps/host/src/v30/routes.ts
+M	vibe-git/apps/host/src/v30/spec.ts
+A	vibe-git/apps/host/test/v30-phase3.test.ts
+A	vibe-git/apps/web/src/v30/ExecutionPanel.vue
+M	vibe-git/apps/web/src/v30/RunWorkbench.vue
+M	vibe-git/apps/web/src/v30/Workspace.vue
+M	vibe-git/apps/web/src/v30/store.ts
+M	vibe-git/package-lock.json
+M	vibe-git/package.json
+A	vibe-git/packages/protocol/src/v30-paths.ts
+M	vibe-git/packages/protocol/src/v30.ts
+A	vibe-git/skills/vibe-git/SKILL.md
+A	vibe-git/skills/vibe-grill/SKILL.md

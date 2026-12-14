@@ -67,33 +67,39 @@ function keys(event: KeyboardEvent) {
   }
 }
 watch(() => route.fullPath, () => { search.value = typeof route.query.q === "string" ? route.query.q : ""; }, { immediate: true });
-onMounted(() => { void store.start(); window.addEventListener("keydown", keys); });
+onMounted(() => { if (route.path !== "/vnext" && location.pathname !== "/vnext") void store.start(); window.addEventListener("keydown", keys); });
+watch(() => route.path, (path, previous) => { if (previous === "/vnext" && path !== previous && !store.ready) void store.start(); });
 let noticeTimer: ReturnType<typeof setTimeout> | undefined;
 watch(() => store.notice, value => { clearTimeout(noticeTimer); if (value) noticeTimer = setTimeout(() => { store.notice = ""; }, 4_500); });
 onBeforeUnmount(() => { store.stop(); clearTimeout(noticeTimer); window.removeEventListener("keydown", keys); });
 </script>
 <template>
-  <div class="github-shell">
+  <div class="github-shell" :class="{ 'vn-shell': section === 'vnext' }">
     <header class="repository-header">
       <div class="global-bar">
         <div class="global-identity">
-          <RouterLink to="/" class="repository-brand" aria-label="Vibe-Git 首页">vg<span></span></RouterLink>
-          <div class="repository-breadcrumb"><ProjectSwitcher v-if="store.local" /><RouterLink v-else to="/">{{ repository.name }}</RouterLink></div>
+          <RouterLink :to="section === 'vnext' ? '/vnext' : '/'" class="repository-brand" aria-label="Vibe-Git 首页">vg<span></span></RouterLink>
+          <div v-if="section === 'vnext'" id="vn-navigation"></div>
+          <strong v-if="section === 'vnext'" class="vn-brand">Vibe-Git <span>/</span> 跨职能对齐</strong>
+          <div v-else class="repository-breadcrumb"><ProjectSwitcher v-if="store.local" /><RouterLink v-else to="/">{{ repository.name }}</RouterLink></div>
         </div>
 
-        <div class="global-tools">
+        <div v-if="section === 'vnext'" class="global-tools"><div id="vn-notifications"></div><div id="vn-legacy-entry"></div></div>
+        <div v-else class="global-tools">
           <button class="header-icon notification-button" aria-label="打开协作消息" :aria-expanded="inboxOpen" @click="toggleInbox"><Icon name="bell" :size="19" /><b v-if="unread">{{ unread > 99 ? '99+' : unread }}</b></button>
           <RouterLink to="/settings" class="header-icon" :class="{ active: section === 'settings' }" aria-label="设置"><Icon name="settings" :size="19" /></RouterLink>
         </div>
       </div>
-      <nav class="repository-nav workflow-nav" aria-label="协作步骤">
+      <nav v-if="section !== 'vnext'" class="repository-nav workflow-nav" aria-label="协作步骤">
+        <a href="/vnext" :class="{ active: section === 'vnext' }">跨职能对齐</a>
         <RouterLink to="/" :class="{ active: route.path === '/' }" :aria-current="route.path === '/' ? 'page' : undefined" class="workflow-home"><Icon name="code" :size="18" />首页</RouterLink>
         <RouterLink v-for="(entry, index) in entries" :key="entry.path" :to="entry.path" :class="{ active: section === entry.section, 'current-stage': stage === entry.section }" :aria-current="section === entry.section ? 'page' : undefined"><span class="step-number">{{ index + 1 }}</span><span>{{ entry.text }}</span><small v-if="stage === entry.section">当前阶段</small></RouterLink>
       </nav>
     </header>
     <main class="repository-main">
-      <div v-if="store.error" class="global-error" role="alert"><div><strong>{{ errorAdvice.title }}</strong><p>{{ store.error }}</p><small>{{ errorAdvice.preserved }}</small><p>下一步：{{ errorAdvice.next }}</p><button v-if="errorAdvice.syncFirst" class="text-button" :disabled="store.busy" @click="recover">同步实际状态</button></div><button class="icon-btn" aria-label="关闭错误提示" @click="store.error = ''"><Icon name="close" :size="16" /></button></div>
-      <div v-if="!store.ready" class="loading-page"><span class="working-dot"></span><p>正在连接协作房间…</p></div>
+      <div v-if="store.error && section !== 'vnext'" class="global-error" role="alert"><div><strong>{{ errorAdvice.title }}</strong><p>{{ store.error }}</p><small>{{ errorAdvice.preserved }}</small><p>下一步：{{ errorAdvice.next }}</p><button v-if="errorAdvice.syncFirst" class="text-button" :disabled="store.busy" @click="recover">同步实际状态</button></div><button class="icon-btn" aria-label="关闭错误提示" @click="store.error = ''"><Icon name="close" :size="16" /></button></div>
+      <RouterView v-if="section === 'vnext'" />
+      <div v-else-if="!store.ready" class="loading-page"><span class="working-dot"></span><p>正在连接协作房间…</p></div>
       <section v-else-if="!store.data" class="connection-page paper"><Icon name="code" :size="32" /><h1>进入你的团队工作区</h1><p>成员先使用邀请命令连接本机项目，再运行命令打开工作台。</p><code>vibe-git open</code><button class="btn primary" @click="store.start()">重新连接 <Icon name="arrow" /></button></section>
       <template v-else>
         <div v-if="!store.local" class="legacy-notice">请在自己的电脑运行 <code>vibe-git open</code>，进入可编辑的本机工作台。</div>
@@ -104,8 +110,8 @@ onBeforeUnmount(() => { store.stop(); clearTimeout(noticeTimer); window.removeEv
         <RouterView />
       </template>
     </main>
-    <AnalysisActivity />
-    <footer class="repository-footer"><span class="footer-brand">vg</span><span>Vibe-Git · 团队协作工作台</span></footer>
+    <AnalysisActivity v-if="section !== 'vnext'" />
+    <footer v-if="section !== 'vnext'" class="repository-footer"><span class="footer-brand">vg</span><span>Vibe-Git · 团队协作工作台</span></footer>
     <div v-if="store.notice" class="toast" role="status"><Icon name="check" />{{ store.notice }}</div>
     <div v-if="inboxOpen" class="drawer-backdrop" @click.self="inboxOpen = false"><aside class="notification-drawer" aria-label="协作消息"><header class="section-head"><h2>协作消息 <span class="count">{{ unread }}</span></h2><button class="icon-btn" aria-label="关闭消息" @click="inboxOpen = false"><Icon name="close" /></button></header><p class="muted small-text">消息保留事件记录，关联状态随房间同步。</p><div v-if="!notifications.length" class="empty-state">暂时没有消息。</div><article v-for="item in notifications" :key="item.note.id" class="notification-item" :class="{ unread: !item.note.readAt }"><small>{{ new Date(item.note.createdAt).toLocaleString('zh-CN') }}</small><h3>{{ item.note.title }}</h3><p>{{ item.note.body }}</p><div v-if="item.resource" class="notification-context"><span class="tag">当前状态 · {{ resourceStatus(item.resource) }}</span><button class="text-button" @click="viewNotification(item.resource)">查看{{ item.resource.kind === 'change' ? '需求变更' : item.resource.kind === 'task' ? '任务包' : item.resource.kind === 'plan' ? '个人计划' : '需求文档' }} <Icon name="arrow" :size="13" /></button></div><button v-if="!item.resource && item.note.entityId" class="text-button" @click="resolveNotification(item.note.id)">查看关联记录</button><button v-if="!item.note.readAt && store.local" class="text-button" @click="store.mutate('/api/v1/notifications/' + item.note.id + '/read', {}, '', 'POST')">标为已读</button></article></aside></div>
   </div>

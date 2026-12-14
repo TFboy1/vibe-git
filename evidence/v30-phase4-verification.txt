@@ -1,0 +1,483 @@
+验收摘要
+
+Windows x64，Node 24.21.0。在 vibe-git/ 运行 typecheck、test、build，最终退出码均为 0。
+26 个测试文件，215 项通过。Host 141、CLI 68、Web 6，其中 Phase 4 新增 9 项。
+一个既有 CLI 项目切换测试曾触发 5 秒超时。原配置下单文件 7 项及完整套件重跑通过，详见下方日志。
+5 位成员，6 个并发 Run。协商过程 0 次私聊，60 项决策待办经模拟时钟推进 3 分钟后投递为 30 张私聊卡。
+覆盖四平台单收件人载荷、一次性票据、过期与重放、闭环率、实际与估算用量、80% 告警、100% 停止、跨空间隔离及只读归档。
+四个平台均使用注入的 HTTP transport。前端完成类型检查、既有自动化用例和生产构建，浏览器交互由用户验收。
+
+补充数据库验证
+
+本机临时 PostgreSQL 17.12，使用 VIBE_GIT_DB_DRIVER=postgres 和实际 TCP 连接。应用消息投递通过模拟传输完成。
+执行空间创建与会话、角色管理、文档索引、Run 创建及读取、预算止损、私聊投递、票据兑换与重放拒绝、决策、签收、冻结、完成、闭环治理报表、旧 SQLite 房间幂等归档。
+运行结果 PASS。常规测试使用 SQLite 与注入的 PG client，独立于该 PostgreSQL 实例。
+
+变更文件（A 新增，M 修改）
+
+A	evidence/v30-phase4-verification.txt
+M	vibe-git/README.md
+M	vibe-git/apps/cli/src/index.ts
+M	vibe-git/apps/cli/src/v30-client.ts
+M	vibe-git/apps/host/package.json
+M	vibe-git/apps/host/src/app.ts
+M	vibe-git/apps/host/src/db/database.ts
+M	vibe-git/apps/host/src/v30/compute.ts
+M	vibe-git/apps/host/src/v30/dispatcher.ts
+M	vibe-git/apps/host/src/v30/docs-index.ts
+M	vibe-git/apps/host/src/v30/execution-routes.ts
+A	vibe-git/apps/host/src/v30/governance-routes.ts
+A	vibe-git/apps/host/src/v30/governance.ts
+A	vibe-git/apps/host/src/v30/im-gateway.ts
+M	vibe-git/apps/host/src/v30/negotiation.ts
+A	vibe-git/apps/host/src/v30/pg-worker.ts
+A	vibe-git/apps/host/src/v30/rbac.ts
+M	vibe-git/apps/host/src/v30/repository.ts
+M	vibe-git/apps/host/src/v30/routes.ts
+M	vibe-git/apps/host/src/v30/spec.ts
+A	vibe-git/apps/host/src/v30/storage-driver.ts
+A	vibe-git/apps/host/src/v30/storage-schema.ts
+A	vibe-git/apps/host/src/v30/v20-archive.ts
+A	vibe-git/apps/host/test/v30-phase4.test.ts
+M	vibe-git/apps/web/src/v30/ExecutionPanel.vue
+A	vibe-git/apps/web/src/v30/GovernancePanel.vue
+M	vibe-git/apps/web/src/v30/RunWorkbench.vue
+M	vibe-git/apps/web/src/v30/Workspace.vue
+M	vibe-git/apps/web/src/v30/store.ts
+M	vibe-git/apps/web/src/v30/vnext.css
+M	vibe-git/docker-compose.yml
+M	vibe-git/package-lock.json
+M	vibe-git/package.json
+M	vibe-git/packages/protocol/src/v30.ts
+
+命令输出
+
+Vibe-Git vNext Phase 4
+Base a46f7e0 · TFboy1/vnext-dev
+2026-12-10T05:08:02.900Z
+win32 x64 v24.21.0
+
+$ npm run typecheck
+> @vibe-git/vibe-git@0.20.0 pretypecheck
+> npm run build -w @vibe-git/protocol && npm run build -w @vibe-git/host
+
+
+> @vibe-git/protocol@0.1.0 build
+> tsc -p tsconfig.build.json
+
+
+> @vibe-git/host@0.1.0 build
+> tsc -p tsconfig.build.json
+
+
+> @vibe-git/vibe-git@0.20.0 typecheck
+> npm run typecheck --workspaces --if-present
+
+
+> @vibe-git/cli@0.20.0 typecheck
+> tsc -p tsconfig.json --noEmit
+
+
+> @vibe-git/host@0.1.0 typecheck
+> tsc -p tsconfig.json --noEmit
+
+
+> @vibe-git/web@0.1.0 typecheck
+> vue-tsc --noEmit
+
+
+> @vibe-git/protocol@0.1.0 typecheck
+> tsc -p tsconfig.json --noEmit
+exit 0 · 63.3 s
+
+$ npm run test
+> @vibe-git/vibe-git@0.20.0 pretest
+> npm run build -w @vibe-git/protocol
+
+
+> @vibe-git/protocol@0.1.0 build
+> tsc -p tsconfig.build.json
+
+
+> @vibe-git/vibe-git@0.20.0 test
+> npm run test -w @vibe-git/host && npm run test -w @vibe-git/cli && vitest run apps/web/test
+
+
+> @vibe-git/host@0.1.0 test
+> vitest run test
+
+
+ RUN  v3.2.7 C:/Users/86150/orca/workspaces/vibe-git/vnext-dev/vibe-git/apps/host
+
+ ✓ test/migrations.test.ts (3 tests) 1393ms
+   ✓ 迁移前备份，保留 ID、版本和原始 JSON，重启不重复导入  886ms
+   ✓ 损坏的数据使整批迁移回滚，保留原始内容且允许修复后重启  500ms
+ ✓ test/v30-phase3.test.ts (11 tests) 2398ms
+   ✓ 独立扇出、在线 Runner、跨成员拒绝、重复完成幂等  1185ms
+ ✓ test/v21-contract.test.ts (5 tests) 2636ms
+   ✓ 契约先行的阶段与并行切片 > 缺席成员需显式跳过，并冻结本轮参与者与需求版本  890ms
+   ✓ 契约先行的阶段与并行切片 > 草稿修订、已读版本和契约确认失效受角色及并发限制  649ms
+   ✓ 契约先行的阶段与并行切片 > 变更保存提交时 Git 快照，全队可读正文，过期开工被拒绝  492ms
+   ✓ 契约先行的阶段与并行切片 > 详细主线、双方确认、Mock 门禁与真实集成完成门禁  323ms
+ ✓ test/workspace.test.ts (8 tests) 3888ms
+   ✓ 轻量快照不传历史正文，旧 bootstrap 保持完整；游标分页稳定且详情按需读取  1141ms
+   ✓ 当前流程保留、历史草稿不随快照重复传输，详情和历史列表可恢复  496ms
+   ✓ 当前任务仍包含旧阶段的实际依赖，排除无关的已完成和归档记录  335ms
+   ✓ 混合变更历史游标不重复遗漏，历史消息和任务可按 ID 读取且检查身份  985ms
+   ✓ 新作业按错误码恢复证据，不根据中文报错误判；无错误码的旧客户端仍兼容  367ms
+ ✓ test/v30-phase4.test.ts (9 tests) 4571ms
+   ✓ 六个并行 Run 中协商静默，四平台按收件人与 Run 聚合，票据单用且过期失效  1661ms
+   ✓ 人为提问、微对齐、签收摘要及闭环度量来自真实转移  543ms
+   ✓ 跨租户凭证不能访问读写入口，角色限制覆盖旧路由  443ms
+   ✓ 只读归档覆盖历史实体，源快照不变，REST 与 CLI 共享幂等结果  1133ms
+ ✓ test/coordination.test.ts (17 tests) 8098ms
+   ✓ 共享需求与可选执行 > 历史房间已发布需求后仍可创建和更新个人计划，保持原流程和作者权限  806ms
+   ✓ 共享需求与可选执行 > 历史变更、原有 PR 与通知通过同一记录关联，已采纳事件不再显示为当前待审核  492ms
+   ✓ 共享需求与可选执行 > 无需 Codex、全员提案或队长仓库摘要即可导入并发布；离线成员不阻塞独立任务  409ms
+   ✓ 共享需求与可选执行 > 导入拒绝循环、伪造负责人和不匹配的契约；过期草稿不能发布  333ms
+   ✓ 共享需求与可选执行 > 只标记受影响、原样提交或空验收不能应用，失败时保留需求和任务  457ms
+   ✓ 共享需求与可选执行 > 确认应用的是人工核对后的草稿，保存不可变对比，负责人确认和后续修订不丢失记录  693ms
+   ✓ 共享需求与可选执行 > 只修订接口时允许相关任务正文保持原样，并拒绝未变化的接口  399ms
+   ✓ 共享需求与可选执行 > 影响不明确时要求人工确认；重复应用和旧需求上的审核被拒绝  541ms
+   ✓ 共享需求与可选执行 > HTTP 路由使用现有凭据边界，执行包只读，未认证不能写入  779ms
+   ✓ 共享需求与可选执行 > 算力池影响建议只生成待审候选，不自动暂停；过期任务快照不能套用  326ms
+   ✓ 共享需求与可选执行 > AI 草稿无实际变化或任务范围改变时拒绝结果，不修改正式任务  1094ms
+   ✓ 共享需求与可选执行 > 受影响任务缺失 update 或返回 null 时不能作为可发布的修订草稿  493ms
+   ✓ 共享需求与可选执行 > 需求规划或影响建议失败时发布事件，页面能结束分析中状态  464ms
+ ✓ test/v20.test.ts (18 tests) 9779ms
+   ✓ Vibe-Git v0.20 Host > 空闲作业轮询保持长连接，直到客户端断开  1067ms
+   ✓ Vibe-Git v0.20 Host > 动态加入、邀请轮换、会话票据和撤销不会泄漏凭据  548ms
+   ✓ Vibe-Git v0.20 Host > 所有节点都能查看团队最新提案，但只能由所有者修改  390ms
+   ✓ Vibe-Git v0.20 Host > 批量变更只能由队长强制审核，且只暂停受影响任务并等待应用  1095ms
+   ✓ Vibe-Git v0.20 Host > 按负载与额度选择审核节点，并在失败后跨节点重试且隔离迟到结果  413ms
+   ✓ Vibe-Git v0.20 Host > 提案实质冲突必须由队长裁决，定稿任务校验依赖后才能发布  1404ms
+   ✓ Vibe-Git v0.20 Host > 离线成员让审核待补证，重连后排队轻检，队长可取消且迟到结果无效  358ms
+   ✓ Vibe-Git v0.20 Host > 长变更分片摘要后才发起轻检，单个审核输入不越预算  1536ms
+   ✓ Vibe-Git v0.20 Host > 大提案先分片摘要再对齐，冻结版本且每次输入不越预算  691ms
+   ✓ Vibe-Git v0.20 Host > 同节点多任务分别深查，工作树漂移取消旧租约并重新轻检  454ms
+   ✓ Vibe-Git v0.20 Host > 显式无交集的轻检结论也受代码版本约束，漂移后不得应用  349ms
+   ✓ Vibe-Git v0.20 Host > 阶段结束后连续审核批次保留先前获批的下一阶段任务  341ms
+   ✓ Vibe-Git v0.20 Host > 长需求经摘要审核后应用增量修订，不丢失旧需求原文  539ms
+ ✓ test/agile.test.ts (54 tests) 15998ms
+   ✓ 过期租约由作业模块恢复，非法错误码不改变租约，迟到开工被拒绝  748ms
+   ✓ 作业结果处理回滚后不广播成功，失败收敛到单一终态并隔离迟到结果  399ms
+   ✓ 相同需求变更重试复用原记录；介入偏好不能绕过队长权限或发布版本  570ms
+   ✓ 超敏捷协作 > 按实际 1 人团队提供分工上下文，不把任务数绑定人数  347ms
+   ✓ 超敏捷协作 > 同一路径不能通过硬依赖豁免，自动重排两次后保留全部候选并阻止发布  595ms
+   ✓ 超敏捷协作 > 冲突反馈后修正为独立文件，保存和发布入口也返回具体冲突  857ms
+   ✓ 超敏捷协作 > 契约随任务发布，消费方可在提供方未完成时开工，真实硬依赖仍等待  757ms
+   ✓ 超敏捷协作 > 成员加入后重排使用最新团队，成员退出后的旧归属会进入自动修正  836ms
+   ✓ 超敏捷协作 > 空负责范围会要求模型修正，不能静默绕过发布检查  590ms
+   ✓ 超敏捷协作 > 检查保留任务的写入范围，修正新增影响后才暂停对应任务并保留进度  862ms
+   ✓ 超敏捷协作 > 自动修正期间编辑需求会取消旧作业，迟到分工不能覆盖新正文  314ms
+   ✓ 超敏捷协作 > agile 房间直接改派，保留进度证据和需求版本，旧负责人不能再汇报  327ms
+   ✓ 超敏捷协作 > legacy 房间直接改派，保留进度证据和需求版本，旧负责人不能再汇报  302ms
+   ✓ 超敏捷协作 > 进度事件校验租约并去重，不修改需求流程版本，历史可分页读取和重启恢复  472ms
+   ✓ 超敏捷协作 > agile 房间整合新一轮计划，冻结来源并统一发布新版需求  377ms
+   ✓ 超敏捷协作 > 历史变更与旧 PR 可组成一个批次，保留原房间和历史并统一派发新版包  319ms
+ ✓ test/v30-phase2.test.ts (6 tests) 20807ms
+   ✓ 真实双仓与 PRD → 事实先查 → 主持和成员查证 → 接口契约与共签 → 冻结推送 ADR  13176ms
+   ✓ 增量镜像、签名 webhook、历史行号、修订隔离、精确检索回退与读取边界  5223ms
+   ✓ 结构清单识别跨语言声明，单次同步持久化归一化向量  2020ms
+ ✓ test/v30-phase1.test.ts (10 tests) 23416ms
+   ✓ Phase 1 四成员 Web 协议闭环 > 个人访谈 → 有界协商与 HARD 拦截 → D 方案共签与两次反提 → 单一签收稿、ADR、WS 续传  7414ms
+   ✓ 信封加密独立 DEK、持久 KEK、历史凭据轮换与身份绑定  2278ms
+   ✓ 三级授权让步消解软冲突，仅原文旁挂个人 Diff，第三轮停止  1888ms
+   ✓ 并发签收快照不可覆盖新修订，重新签收后建立 ADR 继承链  1571ms
+   ✓ 硬护栏 token  1632ms
+   ✓ 硬护栏 time  1607ms
+   ✓ 硬护栏 warning  2478ms
+   ✓ 硬护栏 invalid  2046ms
+   ✓ 硬护栏 rounds  1292ms
+   ✓ ASK_HUMAN 仅本人答复，原始 HARD 不可变；策略矩阵与领域主责  1207ms
+
+ Test Files  10 passed (10)
+      Tests  141 passed (141)
+   Start at  13:09:16
+   Duration  27.17s (transform 4.44s, setup 0ms, collect 26.25s, tests 92.98s, environment 4ms, prepare 3.35s)
+
+
+> @vibe-git/cli@0.20.0 pretest
+> npm run build -w @vibe-git/host
+
+
+> @vibe-git/host@0.1.0 build
+> tsc -p tsconfig.build.json
+
+
+> @vibe-git/cli@0.20.0 test
+> vitest run test
+
+
+ RUN  v3.2.7 C:/Users/86150/orca/workspaces/vibe-git/vnext-dev/vibe-git/apps/cli
+
+ ✓ test/config.test.ts (1 test) 27ms
+ ✓ test/codex-command.test.ts (3 tests) 55ms
+ ✓ test/git-command.test.ts (2 tests) 39ms
+ ✓ test/host-data.test.ts (1 test) 185ms
+ ✓ test/startup.test.ts (4 tests) 119ms
+ ✓ test/local-stream.test.ts (1 test) 337ms
+   ✓ 事件代理保留续传游标、完整转发大响应并在客户端断开时取消上游  334ms
+ ✓ test/preferences.test.ts (2 tests) 403ms
+   ✓ 本机设置接口与 CLI 共享偏好，拒绝未登录、跨站和非法模式  316ms
+ ✓ test/task-revision-draft.test.ts (6 tests) 395ms
+ ✓ test/agile-ai.test.ts (17 tests) 721ms
+ ✓ test/codex-model.test.ts (4 tests) 4856ms
+   ✓ Vibe-Git 本机默认模型 > 独立保存并跨项目读取，继承默认时显示具体模型，拒绝未知模型  1042ms
+   ✓ Vibe-Git 本机默认模型 > 审核显式传递模型并输出真实事件，运行中的作业不跟随后续设置变化  1229ms
+   ✓ Vibe-Git 本机默认模型 > App Server 对话共用本机默认，同时保留明确的本次覆盖  596ms
+   ✓ Vibe-Git 本机默认模型 > 受管开发的 CLI 和 App Server 都传递本机默认模型  1986ms
+ ✓ test/logging.test.ts (11 tests) 1579ms
+   ✓ 后台日志轮转 > Host 的结构化日志使用受限日志流  798ms
+ ✓ test/evidence.test.ts (2 tests) 6658ms
+   ✓ 本地只读代码证据 > 分工摘要包含冻结入口、模型和组件引用，不包含实现值  1972ms
+   ✓ 本地只读代码证据 > 大仓库只上传受限摘要，工作树改变后指纹也改变  4684ms
+ ✓ test/local-workspace.test.ts (4 tests) 8751ms
+   ✓ 独立项目工作区 > 在新目录自动建立 main 与初始提交，保留已有源码为未跟踪文件  3759ms
+   ✓ 独立项目工作区 > 选择目录不会初始化 Git，初始化时拒绝嵌套仓库与安装目录  2814ms
+   ✓ 独立项目工作区 > 本机票据页面先绑定目录，再通过独立接口初始化 Git  1369ms
+   ✓ 独立项目工作区 > 同机不同端口的本机面板保留各自的登录会话  806ms
+ ✓ test/v30-mcp-guardrails.test.ts (3 tests) 8522ms
+   ✓ 真实 Git + HTTP 内存 Host + stdio JSON-RPC 九工具闭环  8451ms
+ ❯ test/projects.test.ts (7 tests | 1 failed) 31319ms
+   ✓ 独立项目连接 > 切换新项目并切回，恢复原身份和 API 配置，返回值不暴露凭据  6554ms
+   ✓ 独立项目连接 > 新项目启动失败时恢复旧服务、身份和配置  2923ms
+   ✓ 独立项目连接 > 运行作业、过期项目标识和非法目录都不会停止旧服务  3449ms
+   × 独立项目连接 > 切换互斥，失败恢复连接后允许再次切换 5046ms
+     → Test timed out in 5000ms.
+If this is a long-running test, pass a timeout value as the last argument or configure it globally with "testTimeout".
+   ✓ 独立项目连接 > 成员不能通过新目录创建队长房间  2074ms
+   ✓ 独立项目连接 > 迟到的旧项目读取不能把新身份写进旧连接记录  4040ms
+   ✓ 独立项目连接 > 真实 HTTP 与 SQLite 房间切换后内容隔离，切回恢复原计划与节点  7229ms
+
+ Test Files  1 failed | 14 passed (15)
+      Tests  1 failed | 67 passed (68)
+   Start at  13:09:57
+   Duration  37.22s (transform 6.93s, setup 0ms, collect 31.93s, tests 63.96s, environment 17ms, prepare 8.20s)
+
+
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  test/projects.test.ts > 独立项目连接 > 切换互斥，失败恢复连接后允许再次切换
+Error: Test timed out in 5000ms.
+If this is a long-running test, pass a timeout value as the last argument or configure it globally with "testTimeout".
+ ❯ test/projects.test.ts:72:3
+     70|     expect(lifecycle.stopHost).not.toHaveBeenCalled();
+     71|   });
+     72|   it("切换互斥，失败恢复连接后允许再次切换", async () => {
+       |   ^
+     73|     const { config, data, controller, controls } = await setup();
+     74|     let release!: () => void;
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+npm error Lifecycle script `test` failed with error:
+npm error code 1
+npm error path C:\Users\86150\orca\workspaces\vibe-git\vnext-dev\vibe-git\apps\cli
+npm error workspace @vibe-git/cli@0.20.0
+npm error location C:\Users\86150\orca\workspaces\vibe-git\vnext-dev\vibe-git\apps\cli
+npm error command failed
+npm error command C:\WINDOWS\system32\cmd.exe /d /s /c vitest run test
+exit 1 · 88.7 s
+
+$ node ../../node_modules/vitest/vitest.mjs run test/projects.test.ts (cwd apps/cli)
+RUN  v3.2.7 C:/Users/86150/orca/workspaces/vibe-git/vnext-dev/vibe-git/apps/cli
+
+ ✓ test/projects.test.ts (7 tests) 24441ms
+   ✓ 独立项目连接 > 切换新项目并切回，恢复原身份和 API 配置，返回值不暴露凭据  5641ms
+   ✓ 独立项目连接 > 新项目启动失败时恢复旧服务、身份和配置  2488ms
+   ✓ 独立项目连接 > 运行作业、过期项目标识和非法目录都不会停止旧服务  2650ms
+   ✓ 独立项目连接 > 切换互斥，失败恢复连接后允许再次切换  2936ms
+   ✓ 独立项目连接 > 成员不能通过新目录创建队长房间  1607ms
+   ✓ 独立项目连接 > 迟到的旧项目读取不能把新身份写进旧连接记录  3824ms
+   ✓ 独立项目连接 > 真实 HTTP 与 SQLite 房间切换后内容隔离，切回恢复原计划与节点  5293ms
+
+ Test Files  1 passed (1)
+      Tests  7 passed (7)
+   Start at  13:11:02
+   Duration  27.35s (transform 917ms, setup 0ms, collect 2.22s, tests 24.44s, environment 0ms, prepare 229ms)
+exit 0 · 28.6 s
+
+$ npm run test (cwd .)
+> @vibe-git/vibe-git@0.20.0 pretest
+> npm run build -w @vibe-git/protocol
+
+
+> @vibe-git/protocol@0.1.0 build
+> tsc -p tsconfig.build.json
+
+
+> @vibe-git/vibe-git@0.20.0 test
+> npm run test -w @vibe-git/host && npm run test -w @vibe-git/cli && vitest run apps/web/test
+
+
+> @vibe-git/host@0.1.0 test
+> vitest run test
+
+
+ RUN  v3.2.7 C:/Users/86150/orca/workspaces/vibe-git/vnext-dev/vibe-git/apps/host
+
+ ✓ test/migrations.test.ts (3 tests) 811ms
+   ✓ 迁移前备份，保留 ID、版本和原始 JSON，重启不重复导入  561ms
+ ✓ test/v21-contract.test.ts (5 tests) 1765ms
+   ✓ 契约先行的阶段与并行切片 > 缺席成员需显式跳过，并冻结本轮参与者与需求版本  528ms
+   ✓ 契约先行的阶段与并行切片 > 草稿修订、已读版本和契约确认失效受角色及并发限制  357ms
+   ✓ 契约先行的阶段与并行切片 > 变更保存提交时 Git 快照，全队可读正文，过期开工被拒绝  316ms
+ ✓ test/v30-phase3.test.ts (11 tests) 2138ms
+   ✓ 独立扇出、在线 Runner、跨成员拒绝、重复完成幂等  1040ms
+ ✓ test/workspace.test.ts (8 tests) 2345ms
+   ✓ 轻量快照不传历史正文，旧 bootstrap 保持完整；游标分页稳定且详情按需读取  759ms
+   ✓ 混合变更历史游标不重复遗漏，历史消息和任务可按 ID 读取且检查身份  398ms
+ ✓ test/v30-phase4.test.ts (9 tests) 2790ms
+   ✓ 六个并行 Run 中协商静默，四平台按收件人与 Run 聚合，票据单用且过期失效  1546ms
+   ✓ 人为提问、微对齐、签收摘要及闭环度量来自真实转移  369ms
+ ✓ test/coordination.test.ts (17 tests) 3982ms
+   ✓ 共享需求与可选执行 > 历史房间已发布需求后仍可创建和更新个人计划，保持原流程和作者权限  513ms
+   ✓ 共享需求与可选执行 > 历史变更、原有 PR 与通知通过同一记录关联，已采纳事件不再显示为当前待审核  318ms
+   ✓ 共享需求与可选执行 > AI 草稿无实际变化或任务范围改变时拒绝结果，不修改正式任务  311ms
+   ✓ 共享需求与可选执行 > 受影响任务缺失 update 或返回 null 时不能作为可发布的修订草稿  303ms
+ ✓ test/v20.test.ts (18 tests) 4636ms
+   ✓ Vibe-Git v0.20 Host > 空闲作业轮询保持长连接，直到客户端断开  806ms
+   ✓ Vibe-Git v0.20 Host > 批量变更只能由队长强制审核，且只暂停受影响任务并等待应用  308ms
+   ✓ Vibe-Git v0.20 Host > 长变更分片摘要后才发起轻检，单个审核输入不越预算  428ms
+   ✓ Vibe-Git v0.20 Host > 大提案先分片摘要再对齐，冻结版本且每次输入不越预算  361ms
+   ✓ Vibe-Git v0.20 Host > 长需求经摘要审核后应用增量修订，不丢失旧需求原文  366ms
+ ✓ test/agile.test.ts (54 tests) 9560ms
+   ✓ 过期租约由作业模块恢复，非法错误码不改变租约，迟到开工被拒绝  475ms
+   ✓ 超敏捷协作 > 进度事件校验租约并去重，不修改需求流程版本，历史可分页读取和重启恢复  325ms
+ ✓ test/v30-phase2.test.ts (6 tests) 11417ms
+   ✓ 真实双仓与 PRD → 事实先查 → 主持和成员查证 → 接口契约与共签 → 冻结推送 ADR  6744ms
+   ✓ 增量镜像、签名 webhook、历史行号、修订隔离、精确检索回退与读取边界  3283ms
+   ✓ 结构清单识别跨语言声明，单次同步持久化归一化向量  1079ms
+ ✓ test/v30-phase1.test.ts (10 tests) 14520ms
+   ✓ Phase 1 四成员 Web 协议闭环 > 个人访谈 → 有界协商与 HARD 拦截 → D 方案共签与两次反提 → 单一签收稿、ADR、WS 续传  3191ms
+   ✓ 信封加密独立 DEK、持久 KEK、历史凭据轮换与身份绑定  1292ms
+   ✓ 三级授权让步消解软冲突，仅原文旁挂个人 Diff，第三轮停止  1265ms
+   ✓ 并发签收快照不可覆盖新修订，重新签收后建立 ADR 继承链  1353ms
+   ✓ 硬护栏 token  1146ms
+   ✓ 硬护栏 time  1417ms
+   ✓ 硬护栏 warning  1168ms
+   ✓ 硬护栏 invalid  1122ms
+   ✓ 硬护栏 rounds  1251ms
+   ✓ ASK_HUMAN 仅本人答复，原始 HARD 不可变；策略矩阵与领域主责  1313ms
+
+ Test Files  10 passed (10)
+      Tests  141 passed (141)
+   Start at  13:11:37
+   Duration  18.02s (transform 3.52s, setup 0ms, collect 25.09s, tests 53.96s, environment 4ms, prepare 3.02s)
+
+
+> @vibe-git/cli@0.20.0 pretest
+> npm run build -w @vibe-git/host
+
+
+> @vibe-git/host@0.1.0 build
+> tsc -p tsconfig.build.json
+
+
+> @vibe-git/cli@0.20.0 test
+> vitest run test
+
+
+ RUN  v3.2.7 C:/Users/86150/orca/workspaces/vibe-git/vnext-dev/vibe-git/apps/cli
+
+ ✓ test/config.test.ts (1 test) 22ms
+ ✓ test/git-command.test.ts (2 tests) 35ms
+ ✓ test/codex-command.test.ts (3 tests) 44ms
+ ✓ test/host-data.test.ts (1 test) 78ms
+ ✓ test/startup.test.ts (4 tests) 140ms
+ ✓ test/local-stream.test.ts (1 test) 325ms
+   ✓ 事件代理保留续传游标、完整转发大响应并在客户端断开时取消上游  321ms
+ ✓ test/preferences.test.ts (2 tests) 385ms
+ ✓ test/task-revision-draft.test.ts (6 tests) 283ms
+ ✓ test/agile-ai.test.ts (17 tests) 453ms
+ ✓ test/logging.test.ts (11 tests) 730ms
+   ✓ 后台日志轮转 > Host 的结构化日志使用受限日志流  359ms
+ ✓ test/codex-model.test.ts (4 tests) 4003ms
+   ✓ Vibe-Git 本机默认模型 > 独立保存并跨项目读取，继承默认时显示具体模型，拒绝未知模型  805ms
+   ✓ Vibe-Git 本机默认模型 > 审核显式传递模型并输出真实事件，运行中的作业不跟随后续设置变化  1146ms
+   ✓ Vibe-Git 本机默认模型 > App Server 对话共用本机默认，同时保留明确的本次覆盖  513ms
+   ✓ Vibe-Git 本机默认模型 > 受管开发的 CLI 和 App Server 都传递本机默认模型  1535ms
+ ✓ test/evidence.test.ts (2 tests) 5459ms
+   ✓ 本地只读代码证据 > 分工摘要包含冻结入口、模型和组件引用，不包含实现值  1577ms
+   ✓ 本地只读代码证据 > 大仓库只上传受限摘要，工作树改变后指纹也改变  3880ms
+ ✓ test/local-workspace.test.ts (4 tests) 7316ms
+   ✓ 独立项目工作区 > 在新目录自动建立 main 与初始提交，保留已有源码为未跟踪文件  3068ms
+   ✓ 独立项目工作区 > 选择目录不会初始化 Git，初始化时拒绝嵌套仓库与安装目录  2113ms
+   ✓ 独立项目工作区 > 本机票据页面先绑定目录，再通过独立接口初始化 Git  1095ms
+   ✓ 独立项目工作区 > 同机不同端口的本机面板保留各自的登录会话  1037ms
+ ✓ test/v30-mcp-guardrails.test.ts (3 tests) 7713ms
+   ✓ 真实 Git + HTTP 内存 Host + stdio JSON-RPC 九工具闭环  7625ms
+ ✓ test/projects.test.ts (7 tests) 30866ms
+   ✓ 独立项目连接 > 切换新项目并切回，恢复原身份和 API 配置，返回值不暴露凭据  5622ms
+   ✓ 独立项目连接 > 新项目启动失败时恢复旧服务、身份和配置  3377ms
+   ✓ 独立项目连接 > 运行作业、过期项目标识和非法目录都不会停止旧服务  3914ms
+   ✓ 独立项目连接 > 切换互斥，失败恢复连接后允许再次切换  4394ms
+   ✓ 独立项目连接 > 成员不能通过新目录创建队长房间  2211ms
+   ✓ 独立项目连接 > 迟到的旧项目读取不能把新身份写进旧连接记录  4558ms
+   ✓ 独立项目连接 > 真实 HTTP 与 SQLite 房间切换后内容隔离，切回恢复原计划与节点  6788ms
+
+ Test Files  15 passed (15)
+      Tests  68 passed (68)
+   Start at  13:12:07
+   Duration  36.00s (transform 7.59s, setup 0ms, collect 29.14s, tests 57.85s, environment 13ms, prepare 6.18s)
+
+
+ RUN  v3.2.7 C:/Users/86150/orca/workspaces/vibe-git/vnext-dev/vibe-git
+
+ ✓ apps/web/test/store.test.ts (6 tests) 36ms
+
+ Test Files  1 passed (1)
+      Tests  6 passed (6)
+   Start at  13:12:45
+   Duration  2.63s (transform 362ms, setup 0ms, collect 1.51s, tests 36ms, environment 1ms, prepare 358ms)
+exit 0 · 77.7 s
+
+$ npm run build (cwd .)
+> @vibe-git/vibe-git@0.20.0 build
+> npm run build -w @vibe-git/protocol && npm run build -w @vibe-git/host && npm run build -w @vibe-git/cli && npm run build -w @vibe-git/web
+
+
+> @vibe-git/protocol@0.1.0 build
+> tsc -p tsconfig.build.json
+
+
+> @vibe-git/host@0.1.0 build
+> tsc -p tsconfig.build.json
+
+
+> @vibe-git/cli@0.20.0 build
+> tsc -p tsconfig.build.json
+
+
+> @vibe-git/web@0.1.0 build
+> vue-tsc --noEmit && vite build
+
+vite v7.3.6 building client environment for production...
+transforming...
+✓ 1375 modules transformed.
+rendering chunks...
+computing gzip size...
+dist-agile/index.html                                                                     0.60 kB │ gzip:   0.43 kB
+dist-agile/assets/ProjectsView-CfYhg5L4.css                                               0.36 kB │ gzip:   0.21 kB
+dist-agile/assets/Workspace-C7kKYGUi.css                                                  2.31 kB │ gzip:   0.98 kB
+dist-agile/assets/index-Cgr9WVF3.css                                                    108.05 kB │ gzip:  20.31 kB
+dist-agile/assets/history-Bv_9NstV.js                                                     0.60 kB │ gzip:   0.39 kB
+dist-agile/assets/ActionMenu.vue_vue_type_script_setup_true_lang-QJ-6eYjm.js              2.06 kB │ gzip:   1.04 kB
+dist-agile/assets/TaskAssignment.vue_vue_type_script_setup_true_lang-B84P7WYg.js          2.07 kB │ gzip:   1.22 kB
+dist-agile/assets/TaskChangeComparison.vue_vue_type_script_setup_true_lang-BaPSpWP9.js    2.51 kB │ gzip:   1.06 kB
+dist-agile/assets/CodeView-CV8cJS_A.js                                                    2.52 kB │ gzip:   1.29 kB
+dist-agile/assets/PlanWizard.vue_vue_type_script_setup_true_lang-DjyfLNTR.js              3.78 kB │ gzip:   1.90 kB
+dist-agile/assets/PullRequestsView-CV9cTIGs.js                                            5.10 kB │ gzip:   2.58 kB
+dist-agile/assets/RoomView-ve6pVvwu.js                                                    7.67 kB │ gzip:   3.43 kB
+dist-agile/assets/RequirementsView-C9yh6ssl.js                                           11.55 kB │ gzip:   4.83 kB
+dist-agile/assets/AgentsView-F7lFpk4y.js                                                 17.94 kB │ gzip:   7.77 kB
+dist-agile/assets/SettingsView-DGHIICep.js                                               26.12 kB │ gzip:   9.65 kB
+dist-agile/assets/ChangesView-BdaYVhTx.js                                                39.51 kB │ gzip:  13.02 kB
+dist-agile/assets/ProjectsView-CX1-YheO.js                                               48.51 kB │ gzip:  16.38 kB
+dist-agile/assets/Workspace-uimoFT6J.js                                                  64.22 kB │ gzip:  20.40 kB
+dist-agile/assets/index-CBor0pk4.js                                                     328.62 kB │ gzip: 112.88 kB
+dist-agile/assets/FlowStatus.vue_vue_type_script_setup_true_lang-CKZTot3Y.js            645.85 kB │ gzip: 201.74 kB
+✓ built in 10.68s
+exit 0 · 52.0 s

@@ -11,9 +11,9 @@ const ASSET_NAME = "cloudflared-windows-amd64.exe";
 export class CloudflaredInstaller {
   constructor(readonly binaryPath: string) {}
 
-  async installedVersion(): Promise<string | null> {
+  async installedVersion(path = this.binaryPath): Promise<string | null> {
     try {
-      const { stdout, stderr } = await execFileAsync(this.binaryPath, ["--version"], {
+      const { stdout, stderr } = await execFileAsync(path, ["--version"], {
         windowsHide: true,
         timeout: 10_000
       });
