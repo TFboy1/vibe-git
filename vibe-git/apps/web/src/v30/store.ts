@@ -336,9 +336,13 @@ export const useVNext = defineStore("v30", () => {
     }
     for (let parent = el.parentElement; parent; parent = parent.parentElement)
       if (parent instanceof HTMLDetailsElement) parent.open = true;
-    el.scrollIntoView({ block: "center" });
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
     el.setAttribute("tabindex", "-1");
     el.focus({ preventScroll: true });
+    el.classList.remove("vn-focus-pulse");
+    void el.offsetWidth;
+    el.classList.add("vn-focus-pulse");
+    el.addEventListener("animationend", () => el.classList.remove("vn-focus-pulse"), { once: true });
   }
   async function openTarget(target: V.DeepLinkTarget) {
     await enter(target.spaceId);

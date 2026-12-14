@@ -102,7 +102,7 @@ function action(action: string, text?: string) {
       <summary>自定义折中方案（方案 D）</summary>
       <article v-if="card.customOptionD">
         <strong>{{ checks[card.customOptionD.checkStatus] }}</strong>
-        <p>{{ card.customOptionD.statement }}</p>
+        <MarkdownView :text="card.customOptionD.statement" />
         <p>{{ card.customOptionD.ambiguityNotes }}</p>
       </article>
       <form

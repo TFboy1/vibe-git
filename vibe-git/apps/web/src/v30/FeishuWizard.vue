@@ -8,8 +8,12 @@ const emit = defineEmits<{ finish: []; connect: [] }>();
 defineProps<{ aiReady: boolean }>();
 const s = useVNext(),
   step = ref(1),
+  stepDir = ref<"vn-step-forward" | "vn-step-back">("vn-step-forward"),
   config = ref<V.FeishuBridgeConfig>(),
   groups = ref<V.FeishuChatSummary[]>([]);
+watch(step, (next, prev) => {
+  stepDir.value = next >= prev ? "vn-step-forward" : "vn-step-back";
+});
 const mode = ref<V.FeishuConnectionMode>("long_connection"),
   appId = ref(""),
   appSecret = ref(""),
@@ -292,7 +296,7 @@ async function saveGroup() {
       </button>
     </nav>
     <div class="vn-guide-body">
-      <template v-if="step === 1"
+      <div v-if="step === 1" key="fs1" :class="stepDir + '-in'"
         ><h2>第 1 步 · 创建飞书应用并勾权限</h2>
         <p>前往飞书开放平台创建企业自建应用，在「添加应用能力」中开启「机器人」。</p>
         <a href="https://open.feishu.cn/app" target="_blank" rel="noopener noreferrer">打开飞书开发者后台 ↗</a>
@@ -303,9 +307,9 @@ async function saveGroup() {
           </li>
         </ul>
         <button @click="copy(V.feishuTenantScopes.join('\n'))"><Icon name="copy" />复制权限清单</button>
-        <footer><button class="primary" @click="step = 2">下一步 · 选择接入方式</button></footer></template
+        <footer><button class="primary" @click="step = 2">下一步 · 选择接入方式</button></footer></div
       >
-      <template v-else-if="step === 2"
+      <div v-else-if="step === 2" key="fs2" :class="stepDir + '-in'"
         ><h2>第 2 步 · 选择事件接入方式</h2>
         <label class="vn-option"
           ><input v-model="mode" type="radio" value="long_connection" />
@@ -342,9 +346,9 @@ async function saveGroup() {
               :placeholder="config?.hasEncryptKey ? '已保存' : ''"
           /></label>
         </details>
-        <footer><button class="primary" @click="step = 3">下一步 · 填入凭证</button></footer></template
+        <footer><button class="primary" @click="step = 3">下一步 · 填入凭证</button></footer></div
       >
-      <template v-else
+      <div v-else key="fs3" :class="stepDir + '-in'"
         ><h2>第 3 步 · 填入凭证一键启动</h2>
         <slot v-if="!s.data" name="enroll" />
         <template v-else
@@ -385,7 +389,7 @@ async function saveGroup() {
           <p v-if="config?.lastError" role="status">{{ config.lastError }}</p>
           <footer><button @click="emit('finish')">返回工作区</button></footer></template
         >
-      </template>
+      </div>
     </div>
     </details>
     <p v-if="feedback" role="status">{{ feedback }}</p>

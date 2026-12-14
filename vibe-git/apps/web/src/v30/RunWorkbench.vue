@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch, nextTick } from "vue";
 import type { v30 as V } from "@vibe-git/protocol";
+import Icon from "../components/Icon.vue";
 import { useVNext } from "./store";
 import MarkdownView from "./MarkdownView.vue";
 import { statuses, tiers, tierHelp, roles, modes, phases, messages, stops, cardNeedsMe, shortSha } from "./labels";
@@ -121,7 +122,16 @@ watch(
   () => run.value.status,
   async () => {
     await nextTick();
-    stream.value?.scrollTo(0, 0);
+    stream.value?.scrollTo({ top: 0, behavior: "smooth" });
+  }
+);
+watch(
+  () => d.value.context.exchanges.length,
+  async (next, prev) => {
+    if (prev !== undefined && next > prev) {
+      await nextTick();
+      stream.value?.scrollTo({ top: stream.value.scrollHeight, behavior: "smooth" });
+    }
   }
 );
 </script>
@@ -148,18 +158,21 @@ watch(
       <section v-if="run.status === 'GRILLING' || signing" class="vn-progress" :aria-label="signing ? '团队签收进度' : '团队提交进度'">
         <div class="vn-progress-label"><strong>{{ signing ? "团队签收进度" : "团队提交进度" }}</strong>
           <span>{{ signing ? "已签收" : "已提交" }} {{ progress.filter(x => x.done).length }} / {{ progress.length }}</span></div>
+        <div class="vn-progress-track" aria-hidden="true">
+          <div class="vn-progress-fill" :style="{ width: (progress.length ? (progress.filter(x => x.done).length / progress.length) * 100 : 0) + '%' }"></div>
+        </div>
         <div class="vn-progress-people">
           <template v-for="p in progress" :key="p.id">
-            <button v-if="p.done" :aria-expanded="expandedMember === p.id" @click="expandedMember = expandedMember === p.id ? '' : p.id">✓ {{ s.name(p.id) }}</button>
-            <span v-else>⏳ {{ s.name(p.id) }}（{{ signing ? "待签收" : "未提交" }}）</span>
+            <button v-if="p.done" :aria-expanded="expandedMember === p.id" @click="expandedMember = expandedMember === p.id ? '' : p.id"><Icon name="check" :size="12" />{{ s.name(p.id) }}</button>
+            <span v-else><i class="vn-dot awaiting_decisions" aria-hidden="true"></i>{{ s.name(p.id) }}（{{ signing ? "待签收" : "未提交" }}）</span>
           </template>
         </div>
-        <div v-if="expandedMember && expandedTree" class="vn-progress-summary"><strong>{{ s.name(expandedMember) }}的确认边界</strong>
+        <div v-if="expandedMember && expandedTree" :key="expandedMember" class="vn-progress-summary vn-view-enter"><strong>{{ s.name(expandedMember) }}的确认边界</strong>
           <p v-for="n in expandedTree.nodes" :key="n.id">{{ tiers[n.tier] }} · {{ n.statement }}</p></div>
       </section>
     </header>
-    <AssistantPanel v-if="s.assistantOpen" />
-    <div v-show="!s.assistantOpen" class="vn-scroll" ref="stream">
+    <AssistantPanel v-if="s.assistantOpen" key="assistant" class="vn-view-enter" />
+    <div v-else key="stream" class="vn-scroll vn-view-enter" ref="stream">
       <div class="vn-thread">
         <template v-if="run.status === 'GRILLING'">
           <div class="vn-bubble agent">
@@ -190,7 +203,7 @@ watch(
                         <span v-else>{{ option }}</span>
                       </template>
                     </div>
-                    <p class="vn-recommendation">➡️ 推荐：{{ q.recommendedAnswer }}</p>
+                    <p class="vn-recommendation"><Icon name="arrow" :size="13" /> 推荐：{{ q.recommendedAnswer }}</p>
                   </section>
                 </template>
                 <template v-else>{{ x.question }}</template>

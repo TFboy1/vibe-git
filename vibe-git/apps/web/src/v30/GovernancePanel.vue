@@ -91,18 +91,34 @@ const runName = (id: string) => s.data?.runs.find((r) => r.id === id)?.title ?? 
 const percent = (v: number) => (v * 100).toFixed(1) + "%";
 </script>
 <template>
-  <div v-if="data && s.data" class="vn-grid">
-    <section class="vn-panel">
-      <h2>响应闭环</h2>
-      <p>{{ data.report.closure.activeRuns }} 个进行中议题 · {{ data.report.closure.completedRuns }} 个已完成</p>
-      <p>
-        闭环率 {{ percent(data.report.closure.closureRate) }} · 平均耗时
-        {{ (data.report.closure.averageClosureMs / 60000).toFixed(1) }} 分钟
-      </p>
-      <table>
+  <div v-if="data && s.data" class="vn-settings-stack">
+    <section class="vn-panel vn-setting-section">
+      <div class="vn-sec-head">
+        <h2>响应闭环</h2>
+        <p class="vn-field-hint">追踪团队在人工提问、拍板决策与最终签收环节的处理速度。</p>
+      </div>
+      <div class="vn-kpi-strip">
+        <div class="vn-kpi">
+          <span>进行中议题</span>
+          <strong>{{ data.report.closure.activeRuns }}</strong>
+        </div>
+        <div class="vn-kpi">
+          <span>已完成议题</span>
+          <strong>{{ data.report.closure.completedRuns }}</strong>
+        </div>
+        <div class="vn-kpi">
+          <span>待办闭环率</span>
+          <strong>{{ percent(data.report.closure.closureRate) }}</strong>
+        </div>
+        <div class="vn-kpi">
+          <span>平均响应耗时</span>
+          <strong>{{ (data.report.closure.averageClosureMs / 60000).toFixed(1) }} 分钟</strong>
+        </div>
+      </div>
+      <table class="vn-clean-table">
         <thead>
           <tr>
-            <th>待办</th>
+            <th>待办环节</th>
             <th>未闭环</th>
             <th>已闭环</th>
           </tr>
@@ -116,12 +132,19 @@ const percent = (v: number) => (v * 100).toFixed(1) + "%";
         </tbody>
       </table>
     </section>
-    <section class="vn-panel">
-      <h2>Token 用量与预算</h2>
-      <p v-for="m in data.report.members" :key="m.memberId">
-        {{ s.name(m.memberId) }} · 输入 {{ m.input }} / 输出 {{ m.output }}
-      </p>
-      <table>
+
+    <section class="vn-panel vn-setting-section">
+      <div class="vn-sec-head">
+        <h2>Token 用量与预算</h2>
+        <p class="vn-field-hint">按成员和议题透明统计 AI 消耗；接近或达到单题预算时会自动告警或止损。</p>
+      </div>
+      <div v-if="data.report.members.length" class="vn-usage-chips">
+        <span v-for="m in data.report.members" :key="m.memberId" class="vn-usage-chip">
+          <strong>{{ s.name(m.memberId) }}</strong>
+          <small>输入 {{ m.input }} / 输出 {{ m.output }}</small>
+        </span>
+      </div>
+      <table v-if="data.report.runs.length" class="vn-clean-table">
         <thead>
           <tr>
             <th>议题</th>
@@ -139,67 +162,104 @@ const percent = (v: number) => (v * 100).toFixed(1) + "%";
           </tr>
         </tbody>
       </table>
-      <details>
-        <summary>供应商与模型</summary>
-        <p v-for="p in data.report.providers">{{ p.provider }} / {{ p.model }} · {{ p.total }}</p>
-      </details>
-      <details>
-        <summary>回合用量审计</summary>
-        <p v-for="t in data.report.turns" :key="t.turnId">
-          {{ runName(t.runId) }} · {{ s.name(t.memberId) }} · {{ t.provider }} / {{ t.model }} · {{ t.total }} tokens ·
-          {{ t.status.endsWith("_estimated") ? "估算" : "实报" }} · {{ formatTime(t.createdAt) }}
-        </p>
-      </details>
-      <h3>预算审计</h3>
-      <p v-for="a in data.report.audit">
-        {{ runName(a.runId) }} · {{ a.threshold === 80 ? "80% 预警" : "100% 硬上限止损" }} · {{ a.usedTokens }} /
-        {{ a.tokenBudget }} · {{ formatTime(a.createdAt) }}
-      </p>
-      <p v-if="!data.report.audit.length">暂无预算告警。</p>
-    </section>
-    <section class="vn-panel">
-      <h2>私聊投递</h2>
-      <p>{{ data.report.closure.suppressedMessages }} 条协商过程消息已静默处理。</p>
-      <article v-for="d in data.deliveries" :key="d.id">
-        {{ s.name(d.memberId) }} · {{ platforms[d.platform] }} · {{ d.items.length }} 项 ·
-        <span class="vn-badge" :class="{ success: d.status === 'sent', warning: d.status === 'unconfirmed', failure: d.status === 'failed' }">{{ deliveries[d.status] }}</span>
-        <small>{{ runName(d.runId) }} · {{ formatTime(d.createdAt) }}</small>
-        <details>
-          <summary>待办摘要</summary>
-          <p v-for="i in d.items">{{ i.summary }}</p>
+      <div class="vn-inline-disclosures">
+        <details class="vn-sub-details">
+          <summary>供应商与模型</summary>
+          <p v-for="p in data.report.providers" :key="p.provider + p.model" class="vn-field-hint">
+            {{ p.provider }} / {{ p.model }} · {{ p.total }}
+          </p>
         </details>
-      </article>
-      <p v-if="!data.deliveries.length">暂无私聊投递。</p>
-      <form v-if="admin" @submit.prevent="s.act(save)">
-        <h3>成员私聊设置</h3>
-        <p v-for="c in data.webhooks">
-          {{ s.name(c.memberId) }} · {{ platforms[c.platform] }} · {{ c.recipient }} · {{ c.enabled ? "已启用" : "已停用" }}
+        <details class="vn-sub-details">
+          <summary>回合用量审计</summary>
+          <p v-for="t in data.report.turns" :key="t.turnId" class="vn-field-hint">
+            {{ runName(t.runId) }} · {{ s.name(t.memberId) }} · {{ t.provider }} / {{ t.model }} · {{ t.total }} tokens ·
+            {{ t.status.endsWith("_estimated") ? "估算" : "实报" }} · {{ formatTime(t.createdAt) }}
+          </p>
+        </details>
+      </div>
+      <div class="vn-sub-block">
+        <h3>预算审计</h3>
+        <p v-for="a in data.report.audit" :key="a.runId + a.createdAt" class="vn-field-hint">
+          {{ runName(a.runId) }} · {{ a.threshold === 80 ? "80% 预警" : "100% 硬上限止损" }} · {{ a.usedTokens }} /
+          {{ a.tokenBudget }} · {{ formatTime(a.createdAt) }}
         </p>
-        <label
-          >成员<select v-model="target">
-            <option v-for="m in s.data.members" :value="m.id">{{ m.displayName }}</option>
-          </select></label
-        >
-        <label
-          >平台<select v-model="platform">
-            <option v-for="(name, id) in platforms" :value="id">{{ name }}</option>
-          </select></label
-        >
-        <label>单用户 ID<input required v-model.trim="recipient" /></label>
-        <label>应用消息 API<input required type="url" v-model.trim="url" /></label>
+        <p v-if="!data.report.audit.length" class="vn-empty-hint">暂无预算告警，所有议题都在预算范围内。</p>
+      </div>
+    </section>
+
+    <section class="vn-panel vn-setting-section">
+      <div class="vn-sec-head">
+        <h2>私聊投递</h2>
+        <p class="vn-field-hint">
+          AI 协商中间过程自动静默（已静默 {{ data.report.closure.suppressedMessages }} 条），只在需要拍板或签收时汇总提醒成员。
+        </p>
+      </div>
+      <div v-if="data.deliveries.length" class="vn-delivery-list">
+        <article v-for="d in data.deliveries" :key="d.id" class="vn-delivery-row">
+          <div class="vn-delivery-top">
+            <div class="vn-delivery-title">
+              <strong>{{ s.name(d.memberId) }}</strong>
+              <span class="vn-pill-meta">{{ platforms[d.platform] }} · {{ d.items.length }} 项</span>
+              <span class="vn-badge" :class="{ success: d.status === 'sent', warning: d.status === 'unconfirmed', failure: d.status === 'failed' }">{{ deliveries[d.status] }}</span>
+            </div>
+            <small>{{ runName(d.runId) }} · {{ formatTime(d.createdAt) }}</small>
+          </div>
+          <details class="vn-sub-details">
+            <summary>待办摘要</summary>
+            <p v-for="i in d.items" :key="i.summary" class="vn-field-hint">{{ i.summary }}</p>
+          </details>
+        </article>
+      </div>
+      <p v-else class="vn-empty-hint">还没有私聊投递记录。</p>
+
+      <form v-if="admin" class="vn-sub-form vn-im-form" @submit.prevent="s.act(save)">
+        <div class="vn-sec-head">
+          <h3>成员私聊设置</h3>
+          <p class="vn-field-hint">为每位成员绑定飞书 / 企微 / 钉钉 / Slack 私聊推送通道，留空令牌会沿用已保存凭证。</p>
+        </div>
+        <div v-if="data.webhooks.length" class="vn-usage-chips">
+          <span v-for="c in data.webhooks" :key="c.memberId" class="vn-usage-chip">
+            <strong>{{ s.name(c.memberId) }}</strong>
+            <small>{{ platforms[c.platform] }} · {{ c.recipient }} · {{ c.enabled ? "已启用" : "已停用" }}</small>
+          </span>
+        </div>
+        <div class="vn-form-row-2">
+          <label
+            >成员<select v-model="target">
+              <option v-for="m in s.data.members" :key="m.id" :value="m.id">{{ m.displayName }}</option>
+            </select></label
+          >
+          <label
+            >平台<select v-model="platform">
+              <option v-for="(name, id) in platforms" :key="id" :value="id">{{ name }}</option>
+            </select></label
+          >
+        </div>
+        <div class="vn-form-row-2">
+          <label>单用户 ID<input required v-model.trim="recipient" placeholder="例如：ou_xxx 或成员 OpenID" /></label>
+          <label>应用消息 API<input required type="url" v-model.trim="url" /></label>
+        </div>
         <label v-if="platform === 'wecom' || platform === 'dingtalk'"
           >{{ platform === "wecom" ? "AgentID" : "RobotCode" }}<input required v-model.trim="appId"
         /></label>
-        <label
-          >应用访问令牌（同地址留空沿用）<input type="password" autocomplete="off" v-model.trim="accessToken"
-        /></label>
-        <label>签名密钥（选填）<input type="password" autocomplete="off" v-model="signingSecret" /></label>
-        <label class="vn-check"><input type="checkbox" v-model="enabled" />启用私聊</label
-        ><button :disabled="s.busy">保存私聊设置</button>
+        <div class="vn-form-row-2">
+          <label
+            >应用访问令牌（同地址留空沿用）<input type="password" autocomplete="off" v-model.trim="accessToken" placeholder="选填，未更换地址时留空"
+          /></label>
+          <label>签名密钥（选填）<input type="password" autocomplete="off" v-model="signingSecret" placeholder="选填" /></label>
+        </div>
+        <div class="vn-form-foot-between">
+          <label class="vn-check"><input type="checkbox" v-model="enabled" />启用私聊</label>
+          <button :disabled="s.busy">保存私聊设置</button>
+        </div>
       </form>
     </section>
-    <section class="vn-panel">
-      <h2>空间权限</h2>
+
+    <section class="vn-panel vn-setting-section">
+      <div class="vn-sec-head">
+        <h2>空间权限</h2>
+        <p class="vn-field-hint">开启角色权限后，只有管理员可调整成员角色、仓库镜像与团队治理设置。</p>
+      </div>
       <label class="vn-check"
         ><input
           type="checkbox"
@@ -208,43 +268,54 @@ const percent = (v: number) => (v * 100).toFixed(1) + "%";
           @change="s.act(() => s.api(s.base + '/rbac', 'PUT', { rbacEnabled: !data!.policy.rbacEnabled }))"
         />启用角色权限</label
       >
-      <label v-for="m in s.data.members"
-        >{{ m.displayName
-        }}<select
-          :value="data.policy.roles[m.id]"
-          :disabled="!admin || s.busy"
-          @change="
-            s.act(() =>
-              s.api(s.base + '/rbac/' + encodeURIComponent(m.id), 'PUT', {
-                role: ($event.target as HTMLSelectElement).value
-              })
-            )
+      <div class="vn-perm-list">
+        <label v-for="m in s.data.members" :key="m.id" class="vn-perm-row">
+          <span>{{ m.displayName }}</span>
+          <select
+            :value="data.policy.roles[m.id]"
+            :disabled="!admin || s.busy"
+            @change="
+              s.act(() =>
+                s.api(s.base + '/rbac/' + encodeURIComponent(m.id), 'PUT', {
+                  role: ($event.target as HTMLSelectElement).value
+                })
+              )
+            "
+          >
+            <option v-for="(name, role) in permissions" :key="role" :value="role">{{ name }}</option>
+          </select>
+        </label>
+      </div>
+    </section>
+
+    <section v-if="s.hasLegacyV20 || archives.length" class="vn-panel vn-setting-section">
+      <div class="vn-sec-head">
+        <h2>旧版归档</h2>
+        <p class="vn-field-hint">访问旧版工作台（v0.20）或将旧房间历史需求保存为只读快照。</p>
+      </div>
+      <RouterLink v-if="s.hasLegacyV20" to="/">打开 v0.20 工作台 ↗</RouterLink>
+      <form v-if="admin && s.hasLegacyV20" class="vn-sub-form" @submit.prevent="s.act(migrate)">
+        <label>源房间队长凭证<input type="password" required autocomplete="off" v-model="captain" placeholder="输入旧版房间队长密钥" /></label>
+        <div class="vn-form-foot">
+          <button :disabled="s.busy">创建房间快照</button>
+        </div>
+      </form>
+      <p v-if="!archives.length" class="vn-empty-hint">暂无归档快照。</p>
+      <div v-else class="vn-actions">
+        <button
+          v-for="a in archives"
+          :key="a.id"
+          @click="
+            s.act(async () => {
+              selected = await s.api<V.LegacyV20Archive>(s.base + '/migrations/v20-archive/' + a.id);
+            })
           "
         >
-          <option v-for="(name, role) in permissions" :value="role">{{ name }}</option>
-        </select></label
-      >
-    </section>
-    <section v-if="s.hasLegacyV20 || archives.length" class="vn-panel">
-      <h2>旧版归档</h2>
-      <RouterLink v-if="s.hasLegacyV20" to="/">打开 v0.20 工作台 ↗</RouterLink>
-      <form v-if="admin && s.hasLegacyV20" @submit.prevent="s.act(migrate)">
-        <label>源房间队长凭证<input type="password" required autocomplete="off" v-model="captain" /></label>
-        <button :disabled="s.busy">创建房间快照</button>
-      </form>
-      <p v-if="!archives.length">暂无归档。</p>
-      <button
-        v-for="a in archives"
-        @click="
-          s.act(async () => {
-            selected = await s.api<V.LegacyV20Archive>(s.base + '/migrations/v20-archive/' + a.id);
-          })
-        "
-      >
-        {{ a.sourceRoomId }} · {{ formatTime(a.createdAt) }}
-      </button>
-      <template v-if="selected"
-        ><small>SHA-256 · <span :title="selected.sha256">{{ shortSha(selected.sha256) }}</span></small>
+          {{ a.sourceRoomId }} · {{ formatTime(a.createdAt) }}
+        </button>
+      </div>
+      <template v-if="selected">
+        <small class="vn-field-hint">SHA-256 · <span :title="selected.sha256">{{ shortSha(selected.sha256) }}</span></small>
         <pre class="vn-verbatim">{{ JSON.stringify(selected.content, null, 2) }}</pre>
       </template>
     </section>

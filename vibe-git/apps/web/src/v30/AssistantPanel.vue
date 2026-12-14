@@ -3,7 +3,7 @@ import { nextTick, ref, watch } from "vue";
 import { v30 as V } from "@vibe-git/protocol";
 import { useVNext } from "./store";
 const s = useVNext(), stream = ref<HTMLElement>(), copied = ref(""), manual = ref<{ source: string; url: string }>();
-watch(() => s.replies.length, async () => { await nextTick(); stream.value?.lastElementChild?.scrollIntoView({ block: "nearest" }); });
+watch(() => s.replies.length, async () => { await nextTick(); stream.value?.lastElementChild?.scrollIntoView({ block: "nearest", behavior: "smooth" }); });
 async function copy(link: string) {
   await s.loadNetwork();
   const url = new URL("/vnext", s.inviteOrigin);

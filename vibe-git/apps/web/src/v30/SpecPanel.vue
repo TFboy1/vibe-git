@@ -2,6 +2,7 @@
 import { computed, ref } from "vue";
 import type { v30 as V } from "@vibe-git/protocol";
 import { useVNext } from "./store";
+import { pulseEarTwitch } from "./breathBus";
 import { tiers } from "./labels";
 import EvidenceLink from "./EvidenceLink.vue";
 import MarkdownView from "./MarkdownView.vue";
@@ -10,36 +11,43 @@ const p = defineProps<{ spec: V.ZeroTranslationSpecView }>(),
   highlight = ref(true),
   raw = ref(false);
 const signed = computed(() => p.spec.signoffs.some((x) => x.memberId === s.data?.member.id));
+async function signoff() {
+  await s.api(s.runBase + "/signoff", "POST", { specHash: p.spec.specHash });
+  pulseEarTwitch();
+}
 async function freeze() {
   const result = await s.api<{ gitExportError?: string }>(s.runBase + "/freeze", "POST");
   if (result.gitExportError) s.error = result.gitExportError;
+  else pulseEarTwitch();
 }
 </script>
 <template>
   <section class="vn-panel">
-    <header class="vn-head">
+    <header class="vn-head vn-spec-head">
       <h3>最终共识确认单</h3>
-      <div v-if="s.detail && ['AWAITING_SIGNOFF', 'OVERLAP_BLOCKED'].includes(s.detail.run.status)" class="vn-actions">
-        <button
-          class="primary"
-          v-if="spec.requiredMemberIds.includes(s.data!.member.id)"
-          :disabled="s.busy || signed"
-          @click="s.act(() => s.api(s.runBase + '/signoff', 'POST', { specHash: spec.specHash }))"
-        >
-          {{ signed ? "本人已签收" : "我已确认，签收" }}</button
-        ><button
-          class="primary"
-          v-if="
-            s.detail.run.sponsorMemberId === s.data?.member.id && spec.signoffs.length === spec.requiredMemberIds.length
-          "
-          :disabled="s.busy || spec.signoffs.length !== spec.requiredMemberIds.length"
-          @click="s.act(freeze)"
-        >
-          冻结并开始执行
-        </button>
+      <div class="vn-spec-tools">
+        <label class="vn-check"><input type="checkbox" v-model="highlight" />高亮与我相关</label>
+        <button type="button" :aria-pressed="raw" @click="raw = !raw">{{ raw ? "返回排版视图" : "查看纯文本原文" }}</button>
+        <div v-if="s.detail && ['AWAITING_SIGNOFF', 'OVERLAP_BLOCKED'].includes(s.detail.run.status)" class="vn-actions">
+          <button
+            class="primary"
+            v-if="spec.requiredMemberIds.includes(s.data!.member.id)"
+            :disabled="s.busy || signed"
+            @click="s.act(signoff)"
+          >
+            {{ signed ? "本人已签收" : "我已确认，签收" }}</button
+          ><button
+            class="primary"
+            v-if="
+              s.detail.run.sponsorMemberId === s.data?.member.id && spec.signoffs.length === spec.requiredMemberIds.length
+            "
+            :disabled="s.busy || spec.signoffs.length !== spec.requiredMemberIds.length"
+            @click="s.act(freeze)"
+          >
+            冻结并开始执行
+          </button>
+        </div>
       </div>
-      <label class="vn-check"><input type="checkbox" v-model="highlight" />高亮与我相关</label>
-      <button type="button" :aria-pressed="raw" @click="raw = !raw">{{ raw ? "返回排版视图" : "查看纯文本原文" }}</button>
     </header>
     <article
       v-for="c in spec.clauses"
