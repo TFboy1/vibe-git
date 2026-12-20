@@ -8,7 +8,7 @@ const props = defineProps<{ setupPage?: boolean }>();
 const s = useVNext();
 const config = computed(() => s.data!.member.computeBackend);
 const saved = computed(() => config.value.primary.kind === "api_key" ? config.value.primary : config.value.fallback);
-const mode = ref<"codex" | "key">();
+const mode = ref<"codex" | "key" | undefined>(config.value.primary.kind === "api_key" && saved.value?.credentialVaultRef ? "key" : undefined);
 const state = ref<V.CodexStatus>(), checking = ref(false), error = ref(""), copyMessage = ref("");
 const codexModel = ref<string | undefined>(config.value.primary.kind === "codex_local" ? config.value.primary.model : undefined);
 const modelChoice = computed({
@@ -22,23 +22,32 @@ const presets = [
   { name: "Gemini", type: "google", model: "gemini-3.6-flash", url: "" },
   { name: "自定义兼容接口", type: "openai_compatible", model: "", url: "" }
 ] as const;
-const preset = ref(presets.find(p => p.type === saved.value?.provider &&
-  (p.type !== "openai_compatible" || p.url === saved.value?.baseUrl || !p.url)) ?? presets[0]);
+const savedPreset = computed(() => presets.find(p => p.type === saved.value?.provider &&
+  (p.type !== "openai_compatible" || p.url === saved.value?.baseUrl || !p.url)));
+const preset = ref(savedPreset.value ?? presets[0]);
 const model = ref(saved.value?.model ?? preset.value.model);
 const baseUrl = ref(saved.value?.baseUrl ?? ""), key = ref(""), advanced = ref(false);
 function select(p: (typeof presets)[number]) {
+  if (preset.value.name === p.name) return;
+  key.value = "";
   preset.value = p;
-  model.value = p.model;
-  baseUrl.value = p.url;
+  const existing = savedPreset.value?.name === p.name ? saved.value : undefined;
+  model.value = existing?.model ?? p.model;
+  baseUrl.value = existing?.baseUrl ?? p.url;
   advanced.value = !p.model;
 }
 const diagnostic = ref<{ ok: boolean; text: string }>(), testing = ref(false);
+const activated = ref(false);
 const fields = computed(() => ({ provider: preset.value.type, model: model.value, apiKey: key.value,
   ...(preset.value.type === "openai_compatible" ? { baseUrl: baseUrl.value } : {}) }));
 const savedSelected = computed(() => saved.value?.credentialVaultRef && preset.value.type === saved.value.provider
   && model.value === saved.value.model && (preset.value.type !== "openai_compatible" || baseUrl.value === saved.value.baseUrl));
-watch(fields, () => { diagnostic.value = undefined; });
+const validService = computed(() => !!model.value && (preset.value.type !== "openai_compatible" || !!baseUrl.value));
+watch(fields, () => { diagnostic.value = undefined; }, { flush: "sync" });
+watch(modelChoice, () => { activated.value = false; });
+watch(mode, () => { key.value = ""; diagnostic.value = undefined; activated.value = false; });
 async function testKey() {
+  if (testing.value || s.busy || !validService.value || (!key.value && !savedSelected.value)) return;
   testing.value = true;
   diagnostic.value = undefined;
   try {
@@ -48,10 +57,12 @@ async function testKey() {
   finally { testing.value = false; }
 }
 async function bind(verify: boolean) {
+  if (testing.value || !key.value || !validService.value) return;
   testing.value = verify;
   try {
     await s.api(s.base + "/me/credential", "PUT", { ...fields.value, makePrimary: true, verify });
     key.value = "";
+    diagnostic.value = { ok: true, text: verify ? "连接成功，已启用个人 API Key。" : "已保存个人 API Key，尚未验证连接。" };
   } catch (e) { diagnostic.value = { ok: false, text: (e as Error).message }; }
   finally { testing.value = false; }
 }
@@ -86,6 +97,7 @@ async function copyCode() {
 async function activate() {
   const choice = modelChoice.value.trim();
   await s.api(s.base + "/me/codex/activate", "POST", choice ? { model: choice } : {});
+  activated.value = true;
 }
 </script>
 <template>
@@ -95,19 +107,19 @@ async function activate() {
       <p class="vn-field-hint">用于帮你梳理需求、查证代码并代表你参与团队自动协商。推荐使用本机 Codex，免配密钥。</p>
     </div>
     <div class="ai-modes" role="group" aria-label="选择连接方式">
-      <button :aria-pressed="mode === 'codex'" @click="mode = 'codex'">
+      <button :disabled="s.busy || testing" :aria-pressed="mode === 'codex'" @click="mode = 'codex'">
         <Icon name="code" /> Codex <small>OAuth 订阅登录 · 推荐</small>
       </button>
-      <button :aria-pressed="mode === 'key'" @click="mode = 'key'"><Icon name="link" /> 个人 API Key</button>
+      <button :disabled="s.busy || testing" :aria-pressed="mode === 'key'" @click="mode = 'key'"><Icon name="link" /> 个人 API Key</button>
     </div>
-    <p v-if="error" role="alert" class="vn-error">{{ error }} <button @click="refresh()">重新检测</button></p>
+    <p v-if="error && mode !== 'key'" role="alert" class="vn-error">{{ error }} <button :disabled="checking" @click="refresh()">重新检测</button></p>
       <form v-if="mode === 'key'" key="key" class="ai-body vn-view-enter" @submit.prevent="s.act(() => bind(true))">
         <fieldset class="ai-key-fields" :disabled="testing || s.busy">
         <div class="vn-presets" role="group" aria-label="AI 服务">
           <button v-for="p in presets" :key="p.name" type="button" :aria-pressed="preset.name === p.name" @click="select(p)">{{ p.name }}</button>
         </div>
         <label>个人 API Key<input required v-model.trim="key" type="password" autocomplete="new-password"
-          :placeholder="saved?.credentialVaultRef ? '••••••••' : '输入你的密钥'" /></label>
+          :placeholder="savedSelected ? '已保存，输入新密钥可替换' : '输入你的密钥'" /></label>
         <p class="vn-field-hint">密钥仅保存在本空间加密保险箱中，不会向其他队友暴露。</p>
         <details :open="advanced">
           <summary>服务与模型 · {{ preset.name }}</summary>
@@ -117,8 +129,8 @@ async function activate() {
         <p v-if="testing || diagnostic" role="status" :class="['ai-diagnostic', { success: diagnostic?.ok, failure: diagnostic?.ok === false }]">
           {{ testing ? '正在测试连接…' : diagnostic?.text }}</p>
         <div class="ai-actions">
-          <button type="button" :disabled="!key && !savedSelected || !model || (preset.type === 'openai_compatible' && !baseUrl)" @click="testKey">测试连接</button>
-          <button class="primary">{{ props.setupPage ? '连接并进入工作区' : '使用个人 API Key' }}</button>
+          <button type="button" :disabled="(!key && !savedSelected) || !validService" @click="testKey">测试连接</button>
+          <button class="primary" :disabled="!key || !validService">{{ props.setupPage ? '连接并进入工作区' : '使用个人 API Key' }}</button>
           <button v-if="diagnostic?.ok === false && key" type="button" @click="s.act(() => bind(false))">仍要保存</button>
         </div>
         </fieldset>
@@ -132,9 +144,10 @@ async function activate() {
         <form v-else-if="state.status === 'available'" @submit.prevent="s.act(activate)">
           <div class="ai-status available" role="status"><Icon name="check" />
             <span>本机 Codex 已登录，可直接使用你的订阅，无需 API Key</span></div>
-          <label>模型（可选）<input v-model.trim="modelChoice" placeholder="自动使用本机默认" maxlength="150" /></label>
+          <label>模型（可选）<input v-model.trim="modelChoice" :readonly="s.busy" placeholder="自动使用本机默认" maxlength="150" /></label>
           <p v-if="saved?.credentialVaultRef"><small>本机 Codex 离线时，将使用你已连接的个人 API Key。</small></p>
           <button class="primary" :disabled="s.busy">{{ props.setupPage ? '使用本机 Codex，进入工作区' : '使用本机 Codex' }}</button>
+          <p v-if="activated" class="ai-diagnostic success" role="status">已启用本机 Codex。</p>
         </form>
         <template v-else-if="state.status === 'connecting'">
           <div class="ai-status" role="status"><Icon name="clock" />{{ state.reason || '等待 OpenAI 授权' }}</div>

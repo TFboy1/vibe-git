@@ -2,6 +2,8 @@ import { Type as T, type Static, type TProperties, type TSchema } from "@sinclai
 import { Ajv, type ValidateFunction } from "ajv";
 export * from "./v30-assistant.js";
 
+export const MAX_REQUEST_BYTES = 600 * 1024;
+
 // Each exported schema is also the source of its wire type.
 export const object = <P extends TProperties>(properties: P) => T.Object(properties, { additionalProperties: false });
 export const choice = <V extends string>(...values: V[]) => T.Unsafe<V>({ type: "string", enum: values });
@@ -450,6 +452,7 @@ export const CrossRunOverlapWarning = object({
 });
 export type CrossRunOverlapWarning = Static<typeof CrossRunOverlapWarning>;
 export const OverlapResolution = T.Union([
+  object({ action: T.Literal("release_aborted_dependency"), upstreamRunId: str, specHash: str }),
   object({
     action: T.Literal("declare_dependency"),
     dependsOnRunIds: T.Array(str, { minItems: 1, uniqueItems: true })

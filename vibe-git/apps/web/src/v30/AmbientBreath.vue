@@ -41,29 +41,35 @@ const curDeep: [number, number, number] = [28, 134, 116];
 const curMist: [number, number, number] = [134, 232, 206];
 
 let lastVaporAt = 0;
+let lastFrame: BreathFrame | undefined;
 
 function resize() {
   const el = canvas.value;
   if (!el || typeof window === "undefined") return;
   width = Math.max(1, window.innerWidth);
   height = Math.max(1, window.innerHeight);
-  // Render at 0.75x DPR for velvety mist softness and minimal GPU bandwidth
-  const scale = Math.min(window.devicePixelRatio || 1, 1.5) * 0.75;
+  // The background is diffuse. Bound the fill cost even on a 4K screen.
+  const scale = Math.min(window.devicePixelRatio || 1, 1, Math.sqrt(720000 / (width * height)));
   el.width = Math.max(1, Math.floor(width * scale));
   el.height = Math.max(1, Math.floor(height * scale));
   ctx = el.getContext("2d", { alpha: false });
   ctx?.setTransform(scale, 0, 0, scale, 0, 0);
+  // Resizing clears the canvas. Reduced motion has no next animation frame.
+  if (lastFrame) draw(lastFrame);
 }
 
 function draw(frame: BreathFrame) {
   if (!ctx) return;
+  const elapsed = Math.max(0, Math.min(.1, frame.t - (lastFrame?.t ?? 0)));
+  if (frame.t && elapsed > 0 && elapsed < 1 / 30 - .001) return;
+  lastFrame = frame;
+  if (!frame.t) vapors.length = 0;
   const target = toneRgb[frame.tone];
-  curDeep[0] += (target.deep[0] - curDeep[0]) * 0.035;
-  curDeep[1] += (target.deep[1] - curDeep[1]) * 0.035;
-  curDeep[2] += (target.deep[2] - curDeep[2]) * 0.035;
-  curMist[0] += (target.mist[0] - curMist[0]) * 0.035;
-  curMist[1] += (target.mist[1] - curMist[1]) * 0.035;
-  curMist[2] += (target.mist[2] - curMist[2]) * 0.035;
+  const mix = frame.t ? 1 - Math.exp(-elapsed * 2.2) : 1;
+  for (const i of [0, 1, 2] as const) {
+    curDeep[i] += (target.deep[i] - curDeep[i]) * mix;
+    curMist[i] += (target.mist[i] - curMist[i]) * mix;
+  }
   const deepStr = `${Math.round(curDeep[0])},${Math.round(curDeep[1])},${Math.round(curDeep[2])}`;
   const mistStr = `${Math.round(curMist[0])},${Math.round(curMist[1])},${Math.round(curMist[2])}`;
   const b = frame.breath;
@@ -95,8 +101,8 @@ function draw(frame: BreathFrame) {
   // Whisper-faint vapor trail following cursor across both sidebar and main canvas
   for (let i = vapors.length - 1; i >= 0; i--) {
     const v = vapors[i]!;
-    v.a *= 0.962;
-    v.r += 0.45;
+    v.a *= Math.exp(-elapsed * 3.6);
+    v.r += elapsed * 32;
     if (v.a < 0.004) {
       vapors.splice(i, 1);
       continue;
@@ -110,13 +116,11 @@ function draw(frame: BreathFrame) {
 
   // 13 calm bokeh dust motes lifting gently on inhale and settling on exhale
   for (const m of motes) {
-    if (frame.t > 0) {
-      m.y -= m.speed * 0.18;
-      if (m.y < -0.05) m.y = 1.05;
-    }
+    m.y -= m.speed * elapsed * 3.5;
+    if (m.y < -0.05) m.y = 1.05;
     const mx = m.x * width + Math.sin(frame.t * 0.34 + m.phase) * 11;
     const my = m.y * height - b * 5.5;
-    const alpha = Math.max(0.02, 0.075 + b * 0.135 + Math.sin(frame.t * 0.85 + m.phase) * 0.035);
+    const alpha = 0.055 + b * 0.08 + Math.sin(frame.t * 0.85 + m.phase) * 0.025;
     const rad = m.r * 3.4;
     const mg = ctx.createRadialGradient(mx, my, 0, mx, my, rad);
     mg.addColorStop(0, `rgba(${mistStr},${alpha.toFixed(3)})`);
@@ -134,10 +138,10 @@ onMounted(() => {
   window.addEventListener("resize", resize, { passive: true });
   unsubVapor = subscribeVapor((x, y) => {
     const now = performance.now();
-    if (now - lastVaporAt < 28) return;
+    if (now - lastVaporAt < 42) return;
     lastVaporAt = now;
-    vapors.push({ x, y, a: 0.105, r: 62 });
-    if (vapors.length > 14) vapors.shift();
+    vapors.push({ x, y, a: 0.055, r: 54 });
+    if (vapors.length > 8) vapors.shift();
   });
   unsubBreath = subscribeBreath(draw);
 });

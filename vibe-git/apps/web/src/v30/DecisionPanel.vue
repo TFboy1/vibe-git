@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import type { v30 as V } from "@vibe-git/protocol";
 import { useVNext } from "./store";
 import { roles, cardStatuses, checks, stops, cardNeedsMe, tiers } from "./labels";
@@ -7,13 +7,29 @@ import EvidenceLink from "./EvidenceLink.vue";
 import MarkdownView from "./MarkdownView.vue";
 const p = defineProps<{ card: V.DecisionCard }>(),
   s = useVNext();
-const statement = ref(p.card.customOptionD?.statement ?? ""),
-  rationale = ref(""),
-  selected = ref(p.card.recommendedOptionId);
 const id = computed(() => s.data!.member.id),
-  base = computed(() => s.runBase + "/cards/" + p.card.id);
-const canAct = computed(() => s.detail?.run.status === "AWAITING_DECISIONS" && cardNeedsMe(p.card, id.value));
+  base = computed(() => s.runBase + "/cards/" + encodeURIComponent(p.card.id)),
+  revision = computed(() => s.detail?.cardRevisions?.[p.card.id]);
+const canAct = computed(() => !s.readOnly && (s.canDecide || p.card.status === "AWAITING_COSIGN") &&
+  s.detail?.run.status === "AWAITING_DECISIONS" && cardNeedsMe(p.card, id.value));
 const canChoose = computed(() => !p.card.approverMemberIds.length || p.card.approverMemberIds.includes(id.value));
+const statement = ref(""), rationale = ref(""), rejection = ref(""), consensus = ref(""),
+  selected = ref(p.card.recommendedOptionId);
+const defaultReason = "提出折中方案，未另填理由。";
+const customReason = computed(() => rationale.value.trim() || defaultReason);
+const changed = computed(() => p.card.customOptionD?.statement !== statement.value.trim() ||
+  p.card.customOptionD.rationale !== customReason.value);
+function restoreDraft() {
+  const draft = p.card.customOptionD;
+  if (!draft) return;
+  statement.value = draft.statement;
+  rationale.value = draft.rationale === defaultReason ? "" : draft.rationale;
+}
+watch(() => p.card.status, status => {
+  if (status === "VALIDATING_CUSTOM_OPTION" && !statement.value && p.card.customOptionD?.authorMemberId === id.value) restoreDraft();
+  if (status !== "AWAITING_COSIGN") rejection.value = "";
+  if (status === "MICRO_SYNC_RECOMMENDED") rationale.value = "";
+}, { immediate: true });
 const summary = computed(() =>
   p.card.summary
     .split("\n")
@@ -31,9 +47,9 @@ const brief = computed(() =>
     .join("\n")
 );
 function action(action: string, text?: string) {
-  const reason =
+  const reason = action === "bounce" ? rejection.value.trim() :
     rationale.value.trim() || (action === "micro_sync" ? "提交讨论共识，未另填理由。" : "采纳所选方案，未另填理由。");
-  return s.act(() => s.api(base.value + "/decision", "POST", { action, text, rationale: reason }));
+  return s.act(() => s.api(base.value + "/decision", "POST", { action, text, rationale: reason, revision: revision.value }));
 }
 </script>
 <template>
@@ -55,8 +71,9 @@ function action(action: string, text?: string) {
             type="radio"
             :name="card.id"
             :value="o.id"
-            v-model="selected"
-            :disabled="!canAct || card.status !== 'OPEN'"
+            :checked="card.selectedOutcome ? card.selectedOutcome.optionId === o.id : card.status === 'OPEN' && selected === o.id"
+            @change="selected = o.id"
+            :disabled="s.busy || !canAct || !canChoose || card.status !== 'OPEN'"
           />
           <span
             ><strong>{{ o.id }} · {{ o.label }}</strong
@@ -73,11 +90,16 @@ function action(action: string, text?: string) {
     </details>
     <div v-if="card.selectedOutcome" class="vn-note">
       <strong>当前决议</strong>
-      <p>{{ card.selectedOutcome.finalStatement }}</p>
+      <p class="vn-verbatim">{{ card.selectedOutcome.finalStatement }}</p>
+      <p class="vn-muted">{{ card.selectedOutcome.rationale }}</p>
       <small>已确认 {{ card.selectedOutcome.decidedByMemberIds.map(s.name).join("、") }}</small>
     </div>
+    <div v-if="card.status === 'OPEN' && card.rejectedProposals?.length" class="vn-note">
+      <strong>上次驳回理由</strong>
+      <p>{{ s.name(card.rejectedProposals.at(-1)!.memberId) }} · {{ card.rejectedProposals.at(-1)!.reason }}</p>
+    </div>
     <template v-if="canAct">
-      <label v-if="card.status === 'AWAITING_COSIGN'">反提理由（驳回时必填）<input v-model="rationale" /></label>
+      <label v-if="card.status === 'AWAITING_COSIGN'">反提理由（驳回时必填）<input v-model="rejection" /></label>
       <details v-else>
         <summary>补充决策理由（选填）</summary>
         <label>决策理由<input v-model="rationale" /></label>
@@ -92,7 +114,7 @@ function action(action: string, text?: string) {
       </button>
       <div v-if="card.status === 'AWAITING_COSIGN'" class="vn-actions">
         <button class="primary" :disabled="s.busy" @click="action('agree')">同意并共签</button>
-        <button class="vn-danger" :disabled="s.busy || !rationale.trim()" @click="action('bounce')">驳回并说明理由</button>
+        <button class="vn-danger" :disabled="s.busy || !rejection.trim()" @click="action('bounce')">驳回并说明理由</button>
       </div>
     </template>
     <details
@@ -111,7 +133,8 @@ function action(action: string, text?: string) {
           s.act(() =>
             s.api(base + '/custom', 'POST', {
               statement,
-              rationale: rationale.trim() || '提出折中方案，未另填理由。'
+              rationale: customReason,
+              revision
             })
           )
         "
@@ -119,13 +142,16 @@ function action(action: string, text?: string) {
         <label
           >我的折中方案<textarea required v-model.trim="statement" placeholder="写下你建议的做法和验收条件…" />
         </label>
-        <button :disabled="s.busy">检查方案歧义</button>
+        <button :disabled="s.busy || !statement">检查方案歧义</button>
       </form>
       <div class="vn-actions" v-if="canAct && card.status === 'VALIDATING_CUSTOM_OPTION'">
-        <button v-if="card.customOptionD?.checkStatus === 'clear'" class="primary" @click="action('confirm_d')">
+        <p v-if="changed" class="vn-field-hint" role="status">方案或理由已修改，请重新检查后再确认。
+          <button type="button" :disabled="s.busy" @click="restoreDraft">恢复已检查的内容</button>
+        </p>
+        <button v-if="card.customOptionD?.checkStatus === 'clear'" class="primary" :disabled="s.busy || changed" @click="action('confirm_d')">
           确认方案 D 并通知影响方
         </button>
-        <button class="vn-danger" @click="action('withdraw_d')">撤回方案 D</button>
+        <button class="vn-danger" :disabled="s.busy" @click="action('withdraw_d')">撤回方案 D</button>
       </div>
     </details>
     <div v-if="brief" class="vn-note">
@@ -138,9 +164,9 @@ function action(action: string, text?: string) {
             .join("、")
         }}</small
       >
-      <form v-if="card.status === 'MICRO_SYNC_RECOMMENDED' && canAct" @submit.prevent="action('micro_sync', statement)">
-        <label>讨论后的共识<textarea required v-model.trim="statement" /></label
-        ><button class="primary" :disabled="s.busy">回录共识</button>
+      <form v-if="card.status === 'MICRO_SYNC_RECOMMENDED' && canAct" @submit.prevent="action('micro_sync', consensus)">
+        <label>讨论后的共识<textarea required v-model.trim="consensus" /></label
+        ><button class="primary" :disabled="s.busy || !consensus">回录共识</button>
       </form>
     </div>
   </section>

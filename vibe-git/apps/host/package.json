@@ -7,7 +7,7 @@
     "dev": "tsx watch src/index.ts",
     "start": "node dist/index.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run test",
+    "test": "vitest run test --minWorkers=1 --maxWorkers=3",
     "build": "tsc -p tsconfig.build.json"
   },
   "dependencies": {

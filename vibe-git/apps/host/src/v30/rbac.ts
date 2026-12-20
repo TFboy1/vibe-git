@@ -22,13 +22,17 @@ export function updatePolicy(
   return repo.atomic(() => {
     admin(repo, actor);
     const p = policy(repo, actor.spaceId);
+    const changed = (change.rbacEnabled !== undefined && change.rbacEnabled !== p.rbacEnabled) ||
+      (change.memberId && change.role && change.role !== p.roles[change.memberId]);
     if (change.memberId && change.role) {
       repo.activeMember(p.spaceId, change.memberId);
       p.roles[change.memberId] = change.role;
     }
     if (change.rbacEnabled !== undefined) p.rbacEnabled = change.rbacEnabled;
     if (!Object.values(p.roles).includes("space_admin")) throw invalidState("空间必须保留一位管理员");
-    return repo.put("rbac", p.spaceId, p.spaceId, p);
+    repo.put("rbac", p.spaceId, p.spaceId, p);
+    if (changed) repo.event(p.spaceId, null, "rbac.updated", actor.id);
+    return p;
   });
 }
 export function authorize(repo: Repository, m: V.Member, method: string, path: string, body: unknown) {

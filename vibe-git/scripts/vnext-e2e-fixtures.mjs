@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { Ajv } from "ajv";
 import { createServer } from "node:http";
@@ -97,9 +98,20 @@ function plan(data, anchors, second) {
 }
 
 export const keyFor = new Map(people.map(p => [p.role, "e2e-only-" + randomUUID()]));
+// Some Windows dynamic port ranges include 5060/5061, which Fetch rejects before connecting.
+async function listenHttp(server) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await once(server.listen(randomInt(49152, 65536), "127.0.0.1"), "listening");
+      return;
+    } catch (error) {
+      if (attempt >= 7 || !["EADDRINUSE", "EACCES"].includes(error.code)) throw error;
+    }
+  }
+}
 export async function listen(handler) {
   const server = createServer(handler);
-  await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+  await listenHttp(server);
   return { origin: "http://127.0.0.1:" + server.address().port,
     close: () => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }) };
 }
@@ -204,7 +216,7 @@ export async function fakeFeishu() {
     res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify(result));
   });
   server.on("upgrade",(req,conn,head)=>socket.handleUpgrade(req,conn,head,ws=>socket.emit("connection",ws,req)));
-  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+  await listenHttp(server);
   function send(type,event,id=randomUUID()) {
     assert.equal(socket.clients.size,1,"official SDK WebSocket connected");
     if (type === "card.action.trigger") {

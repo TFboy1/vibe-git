@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, watch, nextTick } from "vue";
-import type { v30 as V } from "@vibe-git/protocol";
+import { computed, ref, watch, nextTick, onBeforeUnmount } from "vue";
+import { v30 as V } from "@vibe-git/protocol";
 import Icon from "../components/Icon.vue";
 import { useVNext } from "./store";
 import MarkdownView from "./MarkdownView.vue";
@@ -12,23 +12,38 @@ import EvidenceLink from "./EvidenceLink.vue";
 import ChatComposer from "./ChatComposer.vue";
 import RunMenu from "./RunMenu.vue";
 import AssistantPanel from "./AssistantPanel.vue";
+defineProps<{ connected: boolean }>();
 const s = useVNext(),
   d = computed(() => s.detail!),
   me = computed(() => s.data!.member),
   run = computed(() => d.value.run);
 const mine = computed(() => d.value.trees.find((t) => t.ownerMemberId === me.value.id));
 const last = computed(() => d.value.context.exchanges.at(-1));
-const allReady = computed(() => d.value.trees.length === run.value.participantMemberIds.length);
+const hasSuggestions = computed(() => !!last.value?.questions?.length && !last.value.frontierEmpty);
 const signing = computed(() => run.value.status === "AWAITING_SIGNOFF");
 const progress = computed(() => (signing.value ? d.value.spec?.requiredMemberIds ?? [] : run.value.participantMemberIds)
   .map(id => ({ id, done: signing.value ? !!d.value.spec?.signoffs.some(x => x.memberId === id) : d.value.trees.some(t => t.ownerMemberId === id) })));
-const expandedMember = ref("");
+const submitted = computed(() => progress.value.filter(p => p.done).length);
+const allReady = computed(() => submitted.value === progress.value.length);
+const expandedMember = ref(""), overviewOpen = ref(false);
 const expandedTree = computed(() => d.value.trees.find(t => t.ownerMemberId === expandedMember.value));
-const mode = ref<V.DelegationMode>(me.value.defaultDelegationMode),
+const defaultMode = me.value.defaultDelegationMode;
+const mode = ref<V.DelegationMode>(defaultMode),
   quick = ref<"fast" | "full">("fast");
 const nodes = ref<V.BoundaryNode[]>([]),
   answerId = ref(""),
-  invalidAnchors = ref<Set<V.BoundaryNode>>(new Set());
+  invalidAnchors = ref(new Map<V.BoundaryNode, string>());
+const original = ref("[]"), draftRevision = ref<string>();
+const previousDraft = ref("");
+const edited = computed(() => !!invalidAnchors.value.size || JSON.stringify(nodes.value) !== original.value);
+const outdated = computed(() => draftRevision.value !== d.value.draftRevision);
+const drafts = s.drafts, draftKey = "boundaries:" + run.value.id;
+const nodeKeys = new WeakMap<V.BoundaryNode, symbol>();
+const rawAnchors = new WeakMap<V.BoundaryNode, string>();
+function nodeKey(n: V.BoundaryNode) {
+  if (!nodeKeys.has(n)) nodeKeys.set(n, Symbol());
+  return nodeKeys.get(n)!;
+}
 const steps = ["各自梳理边界", "AI 自动协商", "拍板与签收", "交付与验收"];
 const step = computed(
   () =>
@@ -61,18 +76,47 @@ const facts = computed(() => [
     [
       ...d.value.trees.flatMap((t) => t.nodes.flatMap((n) => n.supportingAnchors)),
       ...d.value.messages.flatMap((m) => m.anchors),
-      ...d.value.cards.flatMap((c) => c.evidenceAnchors)
+      ...d.value.cards.flatMap((c) => c.evidenceAnchors),
+      ...(d.value.spec?.concessions.flatMap(c => c.evidence) ?? [])
     ]
       .filter((a) => a.kind !== "grill")
       .map((a) => [JSON.stringify(a, Object.keys(a).sort()), a])
   ).values()
 ]);
+function loadDraft() {
+  original.value = JSON.stringify(last.value?.nodes ?? []);
+  nodes.value = JSON.parse(original.value);
+  draftRevision.value = d.value.draftRevision;
+  invalidAnchors.value.clear();
+}
+function saveDraft() {
+  return JSON.stringify({
+    nodes: nodes.value, original: original.value, revision: draftRevision.value, mode: mode.value, quick: quick.value,
+    invalid: nodes.value.map(n => invalidAnchors.value.get(n))
+  });
+}
+function restoreDraft(snapshot: string) {
+  const saved = JSON.parse(snapshot);
+  previousDraft.value = "";
+  invalidAnchors.value.clear();
+  nodes.value = saved.nodes;
+  original.value = saved.original;
+  draftRevision.value = saved.revision;
+  mode.value = saved.mode;
+  quick.value = saved.quick;
+  nodes.value.forEach((node, i) => {
+    if (saved.invalid[i] != null) invalidAnchors.value.set(node, saved.invalid[i]);
+  });
+}
+// Keep manual edits when navigating between topics in the same signed-in workspace.
+if (drafts[draftKey] && !mine.value && run.value.status === "GRILLING") restoreDraft(drafts[draftKey]);
+delete drafts[draftKey];
+onBeforeUnmount(() => {
+  if (edited.value || mode.value !== defaultMode || quick.value !== "fast") drafts[draftKey] = saveDraft();
+});
 watch(
-  () => d.value.context.exchanges.length,
-  () => {
-    nodes.value = JSON.parse(JSON.stringify(d.value.context.exchanges.at(-1)?.nodes ?? []));
-    invalidAnchors.value.clear();
-  },
+  [() => d.value.context.exchanges.length, () => d.value.draftRevision],
+  () => { if (!edited.value) loadDraft(); },
   { immediate: true }
 );
 watch(
@@ -83,7 +127,7 @@ watch(
   { immediate: true }
 );
 const freshNode = ref("");
-function add() {
+async function add() {
   const id = crypto.randomUUID?.() ?? "n-" + Date.now() + "-" + nodes.value.length;
   freshNode.value = id;
   nodes.value.push({
@@ -96,21 +140,59 @@ function add() {
     statement: "",
     supportingAnchors: []
   });
+  await nextTick();
+  stream.value?.querySelector<HTMLTextAreaElement>(".vn-boundary:last-of-type textarea")?.focus();
+}
+function rename(n: V.BoundaryNode, e: Event) {
+  const input = e.target as HTMLInputElement, id = input.value.trim();
+  if (!id || nodes.value.some(other => other !== n && other.id === id)) {
+    input.value = n.id;
+    s.error = "节点 ID 不能为空或重复，已保留原 ID。";
+    return;
+  }
+  for (const child of nodes.value) if (child.parentId === n.id) child.parentId = id;
+  if (freshNode.value === n.id) freshNode.value = id;
+  n.id = id;
 }
 function remove(n: V.BoundaryNode, index: number) {
   for (const child of nodes.value) if (child.parentId === n.id) child.parentId = n.parentId;
   nodes.value.splice(index, 1);
   invalidAnchors.value.delete(n);
 }
+function possibleParents(node: V.BoundaryNode) {
+  const branch = new Set([node.id]);
+  for (const id of branch) for (const n of nodes.value) if (n.parentId === id) branch.add(n.id);
+  return nodes.value.filter(n => !branch.has(n.id));
+}
+function issue(n: V.BoundaryNode) {
+  if (!n.statement.trim()) return "请在「微调明细」填写要求内容。";
+  if (!n.clauseId.trim() || !n.moduleId.trim()) return "请补全高级标识中的条款 ID 和所属模块。";
+  if (n.tier === "OPEN_Q" && !n.targetDomain) return "请选择回答问题的角色。";
+  if (n.tier !== "OPEN_Q" && !me.value.roles.includes(n.domain)) return "超出你的角色范围，请选「待回答」或更改所属领域。";
+  if (n.parentId && !possibleParents(n).some(o => o.id === n.parentId)) return "父节点缺失或形成循环，请在高级标识中重新选择。";
+  if (invalidAnchors.value.has(n)) return "请检查高级标识中的事实锚点，格式应为有效的引用数组。";
+}
+const canFreeze = computed(() => !s.busy && !s.readOnly && !outdated.value && !!nodes.value.length && !nodes.value.some(issue));
+function freezeDraft() {
+  if (!canFreeze.value) return;
+  return s.act(() => s.api(s.runBase + "/grill/freeze", "POST", {
+    nodes: nodes.value, delegationMode: mode.value, revision: draftRevision.value
+  }));
+}
 function anchors(n: V.BoundaryNode, e: Event) {
+  const raw = (e.target as HTMLTextAreaElement).value;
+  rawAnchors.set(n, raw);
   try {
-    const value = JSON.parse((e.target as HTMLTextAreaElement).value);
-    if (!Array.isArray(value)) throw Error();
+    const value = JSON.parse(raw);
+    if (!V.conforms(V.BoundaryNode.properties.supportingAnchors, value)) throw Error();
     n.supportingAnchors = value;
     invalidAnchors.value.delete(n);
   } catch {
-    invalidAnchors.value.add(n);
+    invalidAnchors.value.set(n, raw);
   }
+}
+function negotiate() {
+  return s.act(() => s.api(s.runBase + "/negotiate", "POST"), { stream: true });
 }
 function send(text: string) {
   return s.chatTurn("run", text, () => asks.value.length
@@ -121,8 +203,9 @@ const stream = ref<HTMLElement>();
 watch(
   () => run.value.status,
   async () => {
+    expandedMember.value = "";
     await nextTick();
-    stream.value?.scrollTo({ top: 0, behavior: "smooth" });
+    stream.value?.scrollTo({ top: 0 });
   }
 );
 watch(
@@ -130,16 +213,22 @@ watch(
   async (next, prev) => {
     if (prev !== undefined && next > prev) {
       await nextTick();
-      stream.value?.scrollTo({ top: stream.value.scrollHeight, behavior: "smooth" });
+      const answers = stream.value?.querySelectorAll(".vn-interview-reply");
+      if (answers?.length) answers[answers.length - 1]?.scrollIntoView({ block: "start" });
     }
   }
 );
 </script>
 <template>
   <div class="vn-run">
-    <header class="vn-topic-head">
-      <div class="vn-eyebrow"><i class="vn-dot" :class="run.status.toLowerCase()"></i>{{ statuses[run.status] }}</div>
-      <div class="vn-head"><h2>{{ run.title }}</h2><RunMenu :run="run" :trees="d.trees" /></div>
+    <header class="vn-topic-head" :class="{ 'is-expanded': overviewOpen }">
+      <div class="vn-eyebrow"><i class="vn-dot" :class="run.status.toLowerCase()"></i><span>{{ statuses[run.status] }}</span>
+        <button class="vn-overview-toggle" :aria-expanded="overviewOpen" :aria-description="statuses[run.status]" @click="overviewOpen = !overviewOpen">
+          {{ overviewOpen ? "收起详情" : "议题详情" }}
+          <span v-if="!overviewOpen && (run.status === 'GRILLING' || signing)">{{ submitted }} / {{ progress.length }}</span>
+        </button>
+      </div>
+      <div class="vn-head"><h2 :title="run.title">{{ run.title }}</h2><RunMenu :run="run" :trees="d.trees" /></div>
       <a v-if="s.detail?.feishuThread" class="vn-connected" target="_blank" rel="noopener noreferrer"
         :href="'https://applink.feishu.cn/client/chat/open?openChatId='+encodeURIComponent(s.detail.feishuThread.chatId)+'&messageId='+encodeURIComponent(s.detail.feishuThread.rootMessageId)">飞书话题同步中 ↗</a>
       <p v-if="run.objective !== run.title">{{ run.objective }}</p>
@@ -148,23 +237,25 @@ watch(
         <li
           v-for="(title, i) in steps"
           :key="title"
-          :class="{ current: i === step, done: i < step || run.status === 'COMPLETED' }"
-          :aria-current="i === step ? 'step' : undefined"
+          :class="{ current: i === step && run.status !== 'COMPLETED', done: i < step || run.status === 'COMPLETED' }"
+          :aria-current="i === step && run.status !== 'COMPLETED' ? 'step' : undefined"
         >
-          <b>{{ i < step || run.status === "COMPLETED" ? "✓" : i + 1 }}</b
+          <b><Icon v-if="i < step || run.status === 'COMPLETED'" name="check" :size="13" /><template v-else>{{ i + 1 }}</template></b
           >{{ title }}
         </li>
       </ol>
       <section v-if="run.status === 'GRILLING' || signing" class="vn-progress" :aria-label="signing ? '团队签收进度' : '团队提交进度'">
         <div class="vn-progress-label"><strong>{{ signing ? "团队签收进度" : "团队提交进度" }}</strong>
-          <span>{{ signing ? "已签收" : "已提交" }} {{ progress.filter(x => x.done).length }} / {{ progress.length }}</span></div>
-        <div class="vn-progress-track" aria-hidden="true">
-          <div class="vn-progress-fill" :style="{ width: (progress.length ? (progress.filter(x => x.done).length / progress.length) * 100 : 0) + '%' }"></div>
+          <span :key="submitted" role="status" aria-atomic="true">{{ signing ? "已签收" : "已提交" }} {{ submitted }} / {{ progress.length }}</span></div>
+        <div class="vn-progress-track" role="progressbar" :aria-label="signing ? '已签收人数' : '已提交人数'" :aria-valuenow="submitted" :aria-valuemax="progress.length">
+          <div class="vn-progress-fill" :style="{ transform: 'scaleX(' + (progress.length ? submitted / progress.length : 0) + ')' }"></div>
         </div>
         <div class="vn-progress-people">
           <template v-for="p in progress" :key="p.id">
-            <button v-if="p.done" :aria-expanded="expandedMember === p.id" @click="expandedMember = expandedMember === p.id ? '' : p.id"><Icon name="check" :size="12" />{{ s.name(p.id) }}</button>
-            <span v-else><i class="vn-dot awaiting_decisions" aria-hidden="true"></i>{{ s.name(p.id) }}（{{ signing ? "待签收" : "未提交" }}）</span>
+            <button v-if="p.done" :aria-expanded="expandedMember === p.id" aria-description="查看确认边界" @click="expandedMember = expandedMember === p.id ? '' : p.id">
+              <Icon name="check" :size="12" /><span>{{ s.name(p.id) }}<span class="vn-member-state">（{{ signing ? "已签收" : "已提交" }}）</span></span>
+            </button>
+            <span v-else><i class="vn-dot awaiting_decisions" aria-hidden="true"></i><span>{{ s.name(p.id) }}<span class="vn-member-state">（{{ signing ? "待签收" : "未提交" }}）</span></span></span>
           </template>
         </div>
         <div v-if="expandedMember && expandedTree" :key="expandedMember" class="vn-progress-summary vn-view-enter"><strong>{{ s.name(expandedMember) }}的确认边界</strong>
@@ -172,10 +263,11 @@ watch(
       </section>
     </header>
     <AssistantPanel v-if="s.assistantOpen" key="assistant" class="vn-view-enter" />
-    <div v-else key="stream" class="vn-scroll vn-view-enter" ref="stream">
+    <div v-show="!s.assistantOpen" class="vn-scroll vn-view-enter" ref="stream">
       <div class="vn-thread">
         <template v-if="run.status === 'GRILLING'">
-          <div class="vn-bubble agent">
+          <p v-if="s.readOnly" class="vn-muted">你正在以只读身份查看这个议题。</p>
+          <div v-else class="vn-bubble agent">
             <small>协作助手</small
             >{{
               mine
@@ -183,14 +275,14 @@ watch(
                 : "说说你希望达到什么效果，以及哪些要求必须满足。我会帮你整理。"
             }}
           </div>
-          <template v-if="!mine">
+          <template v-if="!mine && !s.readOnly">
             <p v-if="s.sharedCompute" class="vn-compute-hint">本轮可使用队长共享 AI 算力</p>
             <template v-for="(x, i) in d.context.exchanges" :key="i"
               ><div class="vn-bubble user">
                 <small>{{ me.displayName }}</small
                 >{{ x.input }}
               </div>
-              <div class="vn-bubble agent" :class="{ 'vn-frontier-round': x.questions?.length }">
+              <div class="vn-bubble agent vn-interview-reply" :class="{ 'vn-frontier-round': x.questions?.length }">
                 <small>协作助手 · 第 {{ i + 1 }} 轮</small>
                 <template v-if="x.questions?.length">
                   <section v-for="q in x.questions" :key="q.id" class="vn-frontier-question">
@@ -198,7 +290,7 @@ watch(
                     <p>{{ q.body }}</p>
                     <div v-if="q.options?.length" class="vn-tags" :aria-label="q.id + ' 可选答案'" role="group">
                       <template v-for="option in q.options" :key="option">
-                        <button v-if="x === last && !x.frontierEmpty" type="button" :disabled="s.busy" :class="{ 'vn-recommended-option': option === q.recommendedAnswer }"
+                        <button v-if="x === last && !x.frontierEmpty" type="button" :disabled="s.busy || !connected" :class="{ 'vn-recommended-option': option === q.recommendedAnswer }"
                           @click="s.act(() => send(q.id + '（' + q.title + '）= ' + option))">{{ option }}</button>
                         <span v-else>{{ option }}</span>
                       </template>
@@ -210,37 +302,51 @@ watch(
                 <p v-if="x.pendingBranches?.length" class="vn-pending-branches">待展开分支：<span v-for="branch in x.pendingBranches" :key="branch">{{ branch }}</span></p>
               </div>
             </template>
-            <button v-if="last && !last.frontierEmpty" type="button" class="primary vn-accept-round" :disabled="s.busy"
+            <button v-if="hasSuggestions" type="button" class="primary vn-accept-round" :disabled="s.busy || !connected"
               @click="s.act(() => send(last!.acceptanceText ?? '按本轮推荐继续，请展开下一轮前沿问题。'))">
               全部接受推荐，进入下一轮 →
             </button>
             <form
               v-if="d.context.exchanges.length"
               class="vn-panel vn-boundaries"
-              @submit.prevent="s.act(() => s.api(s.runBase + '/grill/freeze', 'POST', { nodes, delegationMode: mode }))"
+              @submit.prevent="freezeDraft"
             >
               <header class="vn-head">
                 <h3>我帮你整理了 {{ nodes.length }} 条想法</h3>
-                <button :class="{ 'primary vn-frontier-confirm': last?.frontierEmpty }"
-                  :disabled="s.busy || !nodes.length || !!invalidAnchors.size">
-                  {{ last?.frontierEmpty ? "设计树已厘清 · 确认我的想法" : "提前确认我的想法" }}
+                <button :class="{ 'primary vn-frontier-confirm': !hasSuggestions }"
+                  :disabled="!canFreeze">
+                  {{ last?.frontierEmpty ? "设计树已厘清 · 确认我的想法" : hasSuggestions ? "提前确认我的想法" : "确认我的想法" }}
                 </button>
               </header>
-              <div v-for="(n, i) in nodes" :key="i" class="vn-boundary">
+              <div v-if="outdated" class="vn-note">
+                <p role="alert">访谈已更新，下方保留了你编辑的旧稿。请核对新版后再确认。</p>
+                <details>
+                  <summary>预览最新内容</summary>
+                  <p v-for="n in last?.nodes" :key="n.id">{{ tiers[n.tier] }} · {{ n.statement }}</p>
+                </details>
+                <button type="button" :disabled="s.busy" @click="previousDraft = saveDraft(); loadDraft()">载入最新内容</button>
+              </div>
+              <p v-else-if="previousDraft && !edited" class="vn-note" role="status">
+                已载入最新内容。<button type="button" :disabled="s.busy" @click="restoreDraft(previousDraft)">撤销载入</button>
+              </p>
+              <p v-else-if="!nodes.length" class="vn-empty-hint">至少需要一条想法。<button type="button" @click="add">补充想法</button></p>
+              <div v-for="(n, i) in nodes" :key="nodeKey(n)" class="vn-boundary" :inert="s.busy">
                 <p class="vn-boundary-text">{{ n.statement || "补充一条想法" }}</p>
+                <p v-if="issue(n)" class="vn-field-error" role="status">{{ issue(n) }}</p>
                 <div class="vn-tags" role="group" aria-label="重要程度">
                   <button
                     v-for="(name, t) in tiers"
                     type="button"
                     :aria-pressed="n.tier === t"
                     :title="tierHelp[t]"
-                    @click="n.tier = t"
+                    @click="n.tier = t; if (t !== 'OPEN_Q') delete n.targetDomain"
                   >
                     {{ name }}
                   </button>
                 </div>
                 <label v-if="n.tier === 'OPEN_Q'"
                   >请哪个角色回答<select required v-model="n.targetDomain">
+                    <option disabled :value="undefined">选择角色</option>
                     <option v-for="(name, r) in roles" :value="r">{{ name }}</option>
                   </select></label
                 >
@@ -249,11 +355,11 @@ watch(
                   <label>要求内容<textarea rows="2" required v-model="n.statement" /></label>
                   <details>
                     <summary>高级标识与锚点（已自动生成）</summary>
-                    <label>节点 ID<input required v-model="n.id" /></label
+                    <label>节点 ID<input required :value="n.id" @change="rename(n, $event)" /></label
                     ><label
                       >父节点<select v-model="n.parentId">
                         <option :value="null">无</option>
-                        <option v-for="o in nodes.filter((o) => o !== n)" :value="o.id">
+                        <option v-for="o in possibleParents(n)" :key="o.id" :value="o.id">
                           {{ o.statement || o.id }}
                         </option>
                       </select></label
@@ -265,21 +371,21 @@ watch(
                         <option v-for="(name, r) in roles" :value="r">{{ name }}</option>
                       </select></label
                     >
-                    <label>理由<input v-model="n.rationale" @change="!n.rationale && delete n.rationale" /></label>
+                    <label>理由<input v-model.trim="n.rationale" @change="!n.rationale && delete n.rationale" /></label>
                     <label
                       >事实锚点 JSON<textarea
-                        :value="JSON.stringify(n.supportingAnchors, null, 2)"
-                        @change="anchors(n, $event)"
+                        :value="rawAnchors.get(n) ?? invalidAnchors.get(n) ?? JSON.stringify(n.supportingAnchors, null, 2)"
+                        :aria-invalid="invalidAnchors.has(n)"
+                        @input="anchors(n, $event)"
                       />
                     </label>
-                    <small v-if="invalidAnchors.has(n)" role="alert">请输入有效的 JSON 数组。</small>
                   </details>
                   <button type="button" class="vn-danger" @click="remove(n, i)">移除此条</button>
                 </details>
               </div>
               <details>
                 <summary>补充想法与本轮授权</summary>
-                <button type="button" @click="add">添加一条边界</button>
+                <button type="button" :disabled="s.busy" @click="add">添加一条边界</button>
                 <label
                   >本轮授权<select v-model="mode">
                     <option v-for="(name, id) in modes" :value="id">{{ name }}</option>
@@ -294,12 +400,11 @@ watch(
               </details>
             </form>
           </template>
-          <div v-if="mine && allReady && me.id === run.sponsorMemberId">
+          <div v-if="mine && allReady && me.id === run.sponsorMemberId && !s.readOnly">
             <button
-              v-if="allReady && me.id === run.sponsorMemberId"
               class="primary"
               :disabled="s.busy"
-              @click="s.act(() => s.api(s.runBase + '/negotiate', 'POST'))"
+              @click="negotiate"
             >
               让 AI 自动对齐
             </button>
@@ -308,15 +413,16 @@ watch(
         <div v-if="run.status === 'NEGOTIATING' && !s.pendingChat" class="vn-bubble agent">
           <small>协作助手 · 第 {{ run.currentRound }} 轮</small><span :class="{ 'vn-thinking': !asks.length }" role="status">{{ asks.length ? '正在等待答复。' : s.negotiationStep || 'AI 正在与队友的助手核对事实、整理分歧。' }}</span>
           <button
-            v-if="!asks.length"
+            v-if="!asks.length && !s.readOnly"
             :disabled="s.busy || run.dispatchingRound"
-            @click="s.act(() => s.api(s.runBase + '/negotiate', 'POST'))"
+            @click="negotiate"
           >
             继续协商
           </button>
         </div>
         <div
           v-for="msg in asks"
+          :key="msg.id"
           :id="'vn-ask-' + msg.id"
           tabindex="-1"
           @focus="answerId = msg.id"
@@ -342,8 +448,9 @@ watch(
         />
         <ExecutionPanel />
         <button
-          v-if="run.status === 'FROZEN_EXECUTING' && !d.tasks.length && run.sponsorMemberId === me.id"
+          v-if="run.status === 'FROZEN_EXECUTING' && !d.tasks.length && run.sponsorMemberId === me.id && s.canSponsor"
           class="primary"
+          :disabled="s.busy"
           @click="s.act(() => s.api(s.runBase + '/close', 'POST', { status: 'COMPLETED' }))"
         >
           标记执行完成
@@ -421,7 +528,9 @@ watch(
       </div>
     </div>
     <ChatComposer
-      :send="(run.status === 'GRILLING' && !mine) || asks.length ? send : undefined"
+      :send="!s.readOnly && ((run.status === 'GRILLING' && !mine) || asks.length) ? send : undefined"
+      :reply-id="answerId"
+      :disabled="!connected && !asks.length"
       :placeholder="asks.length ? '在这里回答助手的问题…' : '说说你的目标、要求，或补充一个想法…'"
     />
   </div>

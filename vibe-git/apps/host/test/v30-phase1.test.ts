@@ -341,6 +341,29 @@ async function fixture(scenario: Scenario = "closed-loop") {
 }
 
 describe("Phase 1 四成员 Web 协议闭环", () => {
+  it("另一端继续访谈后，旧草稿不能覆盖新一轮想法", async () => {
+    const f = await fixture(), run = await f.run([f.pm]), path = f.base + "/runs/" + run.id;
+    const interview = (input: string, revision?: string, status = 200) =>
+      f.req("POST", path + "/grill", { mode: "fast", input, revision }, f.pm, status);
+    const revision = async () => (await f.req("GET", path, undefined, f.pm)).json().draftRevision;
+    const submit = (revision: string, status: number) => f.req("POST", path + "/grill/freeze",
+      { nodes: boundary.pm, delegationMode: "tiered", revision }, f.pm, status);
+    const initial = await revision();
+    const first = (await interview("先梳理退款流程", initial)).json().draftRevision;
+    expect(first).toBe(await revision());
+    expect((await interview("迟到的首条消息", initial, 409)).json().code).toBe("REVISION_CONFLICT");
+    await interview("补充失败提示", first);
+    const second = await revision();
+    await interview("补充失败提示", second);
+    expect(await revision()).not.toBe(second);
+    await interview("继续旧访谈", second, 409);
+    const events = (await f.req("GET", f.base + "/events?cursor=0", undefined, f.pm)).json();
+    expect(events.filter((e: { kind: string }) => e.kind === "grill.updated")).toHaveLength(3);
+    expect(JSON.stringify(events)).not.toContain("补充失败提示");
+    expect((await submit(first, 409)).json().code).toBe("REVISION_CONFLICT");
+    await submit(await revision(), 200);
+  });
+
   it("个人访谈 → 有界协商与 HARD 拦截 → D 方案共签与两次反提 → 单一签收稿、ADR、WS 续传", async () => {
     const f = await fixture(),
       [pm, design, fe, be] = f.users as [User, User, User, User];
@@ -360,6 +383,7 @@ describe("Phase 1 四成员 Web 协议闭环", () => {
     expect(negotiated.rounds[0]!.closedQuestions).toBe(1);
     const state = (await f.req("GET", path, undefined, fe)).json() as {
       cards: V.DecisionCard[];
+      cardRevisions: Record<string, string>;
       messages: V.NegotiationMessage[];
       trees: V.GrillTree[];
     };
@@ -370,20 +394,29 @@ describe("Phase 1 四成员 Web 协议闭环", () => {
     expect(card.cosignerMemberIds).toEqual(expect.arrayContaining([pm.id, fe.id]));
     const cpath = "/cards/" + card.id;
     await post(cpath + "/decision", { action: "preset", text: "A", rationale: "试行" }, be, 403);
-    await post(cpath + "/custom", { statement: "兼容老版本", rationale: "减少迁移成本" }, design);
+    const revision = state.cardRevisions[card.id];
+    await post(cpath + "/custom", { statement: "兼容老版本", rationale: "减少迁移成本", revision }, design);
     await post(cpath + "/decision", { action: "confirm_d" }, design, 409);
     const statement = "提交后展示行内确认，旧客户端兼容 30 天";
     await post(cpath + "/custom", { statement, rationale: "30 天后按确认事件验收" }, design);
-    await post(cpath + "/decision", { action: "confirm_d" }, design);
+    await post(cpath + "/custom", { statement: "旧草案", rationale: "旧理由", revision }, design, 409);
+    expect((await post(cpath + "/decision", { action: "confirm_d", revision }, design, 409)).json().code).toBe("REVISION_CONFLICT");
+    const latest = (await f.req("GET", path, undefined, design)).json().cardRevisions[card.id];
+    await post(cpath + "/decision", { action: "confirm_d", revision: latest }, design);
+    const previous = (await f.req("GET", path, undefined, fe)).json().cardRevisions[card.id];
     await post(cpath + "/decision", { action: "bounce", rationale: "明确响应时限" }, pm);
     await post(cpath + "/decision", { action: "preset", text: "A", rationale: "先验证交互" }, design);
+    await post(cpath + "/decision", { action: "agree", revision: previous }, fe, 409);
     const bounced = (
       await post(cpath + "/decision", { action: "bounce", rationale: "兼容期仍需确认" }, fe)
     ).json<V.DecisionCard>();
     expect(bounced).toMatchObject({ status: "MICRO_SYNC_RECOMMENDED", asyncBounceCount: 2 });
     expect(bounced.microSyncBriefMarkdown).toContain("5分钟微对齐简报");
     await post(cpath + "/decision", { action: "micro_sync", text: statement, rationale: "三方口头确认" }, pm);
-    for (const u of [design, fe]) await post(cpath + "/decision", { action: "agree" }, u);
+    const cosign = (await f.req("GET", path, undefined, design)).json().cardRevisions[card.id];
+    await post(cpath + "/decision", { action: "agree", revision: cosign }, design);
+    await post(cpath + "/decision", { action: "agree", revision: cosign }, design, 409);
+    await post(cpath + "/decision", { action: "agree", revision: cosign }, fe);
     for (const c of state.cards.filter((c) => c.id !== card.id)) {
       const ids = [...new Set([...c.approverMemberIds, ...c.cosignerMemberIds])],
         suffix = "/cards/" + c.id + "/decision";
@@ -413,6 +446,7 @@ describe("Phase 1 四成员 Web 协议闭环", () => {
     const address = await f.app.listen({ host: "127.0.0.1", port: 0 }),
       wsBase = address.replace("http:", "ws:") + "/api/v30" + f.base + "/ws?cursor=";
     const events = (await f.req("GET", f.base + "/events?cursor=0", undefined, pm)).json() as { cursor: number }[];
+    expect(events).toContainEqual(expect.objectContaining({ kind: "run.created", notice: expect.objectContaining({ actorId: pm.id }) }));
     const last = events.at(-1)!.cursor;
     async function stream(after: number, work?: () => Promise<unknown>) {
       const socket = new WebSocket(wsBase + after, { headers: { cookie: pm.cookie } });
@@ -425,7 +459,8 @@ describe("Phase 1 四成员 Web 协议闭环", () => {
         socket.terminate();
       }
     }
-    const live = await stream(last, () => post("/freeze", {}));
+    expect((await post("/freeze", { specHash: "old" }, pm, 409)).json().code).toBe("REVISION_CONFLICT");
+    const live = await stream(last, () => post("/freeze", { specHash: views[0]!.specHash }));
     expect(live.kind).toBe("run.frozen");
     expect(await stream(last)).toEqual(live);
     await post("/grill/freeze", { nodes: boundary.pm, delegationMode: "strict" }, pm, 409);

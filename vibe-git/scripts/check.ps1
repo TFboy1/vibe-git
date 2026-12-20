@@ -18,7 +18,8 @@ try {
         Write-Host "Typecheck: $Project"
         Invoke-NodeStep -CliArgs @($Tsc, '-p', "$Project/tsconfig.json", '--noEmit')
     }
-    Invoke-NodeStep -CliArgs @($Vitest, 'run', 'apps/host/test', 'apps/cli/test')
+    # Limit competing Git subprocesses on Windows without relaxing the per-test timeout.
+    Invoke-NodeStep -CliArgs @($Vitest, 'run', 'apps/host/test', 'apps/cli/test', '--minWorkers=1', '--maxWorkers=3')
     Invoke-NodeStep -CliArgs @($Tsc, '-p', 'apps/host/tsconfig.build.json')
     Invoke-NodeStep -CliArgs @($Tsc, '-p', 'apps/cli/tsconfig.build.json')
     Invoke-NodeStep -CliArgs @('node_modules/vue-tsc/bin/vue-tsc.js', '-p', 'apps/web/tsconfig.json', '--noEmit')

@@ -57,7 +57,10 @@ export function runReport(repo: Repository, run: V.Run) {
   const blockers = [
     ...waiting.map(j => name(j.targetMemberId) + " · Runner 离线" + (j.status === "TIMED_OUT_ESCALATED" ? "，待发起人处置" : "")),
     ...(run.overlapWarnings ?? []).map(w => "重叠议题 · " + repo.get("runs", run.spaceId, w.conflictingRunId).title),
-    ...run.dependsOnRunIds.filter(id => repo.get("runs", run.spaceId, id).status !== "COMPLETED").map(id => "等待上游 · " + repo.get("runs", run.spaceId, id).title),
+    ...run.dependsOnRunIds.flatMap(id => {
+      const up = repo.get("runs", run.spaceId, id);
+      return up.status === "COMPLETED" ? [] : [(up.status === "ABORTED" ? "上游已中止，请发起人核对依赖 · " : "等待上游 · ") + up.title];
+    }),
     ...tasks.filter(t => t.status === "BLOCKED").map(t => t.title + " · " + (completionIssue(repo, t, t.completionEvidence?.headSha) ?? "待人工确认")),
     ...repo.list("task_signals", run.id).filter(s => s.kind === "FATAL_BLOCKER").map(s => (tasks.find(t => t.id === s.taskId)?.title ?? s.taskId) + " · " + name(s.memberId) + " · " + s.summary)
   ];
@@ -96,5 +99,6 @@ export function eventNotice(repo: Repository, space: string, runId: string | nul
     const card = repo.find("cards", runId, id);
     return { audience, text: "「" + (card?.title ?? run.title) + "」" + (kind === "card.resolved" ? "已完成决策" : "待团队决策") };
   }
-  return { audience, text: "议题「" + run.title + "」" + (kind === "run.created" ? "已创建" : "已冻结") };
+  if (kind === "run.created") return { audience, actorId: run.sponsorMemberId, text: "议题「" + run.title + "」已创建" };
+  return { audience, text: "议题「" + run.title + "」已冻结" };
 }

@@ -443,6 +443,9 @@ describe("飞书双向协作", () => {
       f.fake.applyCard(wire, result);
       return result.card.data;
     }
+    const plain = await frontier([]);
+    expect(buttons(plain).some(b => b.value?.action === "grill_accept_recommended")).toBe(false);
+    expect(buttons(plain).find(b => b.value?.action === "grill_freeze")?.type).toBe("primary");
     const page = await frontier([q1, q2]);
     expect(JSON.stringify(page)).toContain("Q2 - 到账方式");
     expect(JSON.stringify(page)).toContain("待展开分支：清算");

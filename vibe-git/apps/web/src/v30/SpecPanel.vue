@@ -11,14 +11,19 @@ const p = defineProps<{ spec: V.ZeroTranslationSpecView }>(),
   highlight = ref(true),
   raw = ref(false);
 const signed = computed(() => p.spec.signoffs.some((x) => x.memberId === s.data?.member.id));
+const pending = computed(() => p.spec.requiredMemberIds.filter(id => !p.spec.signoffs.some(x => x.memberId === id)));
+const waiting = computed(() => s.detail?.run.status === "OVERLAP_BLOCKED"
+  ? s.data?.runs.filter(r => s.detail!.run.dependsOnRunIds.includes(r.id) && r.status !== "COMPLETED") ?? []
+  : []);
 async function signoff() {
   await s.api(s.runBase + "/signoff", "POST", { specHash: p.spec.specHash });
   pulseEarTwitch();
 }
 async function freeze() {
-  const result = await s.api<{ gitExportError?: string }>(s.runBase + "/freeze", "POST");
+  const result = await s.api<{ status: string; gitExportError?: string }>(s.runBase + "/freeze", "POST", { specHash: p.spec.specHash });
   if (result.gitExportError) s.error = result.gitExportError;
-  else pulseEarTwitch();
+  else if (result.status === "SIGNOFF_REFRESH_REQUIRED") s.error = "团队规范有更新，已生成新签收稿，请重新核对并签收。";
+  else if (result.status === "FROZEN_EXECUTING") pulseEarTwitch();
 }
 </script>
 <template>
@@ -31,20 +36,20 @@ async function freeze() {
         <div v-if="s.detail && ['AWAITING_SIGNOFF', 'OVERLAP_BLOCKED'].includes(s.detail.run.status)" class="vn-actions">
           <button
             class="primary"
-            v-if="spec.requiredMemberIds.includes(s.data!.member.id)"
-            :disabled="s.busy || signed"
+            v-if="!s.readOnly && spec.requiredMemberIds.includes(s.data!.member.id)"
+            :disabled="s.busy || signed || s.detail.run.status !== 'AWAITING_SIGNOFF'"
             @click="s.act(signoff)"
           >
             {{ signed ? "本人已签收" : "我已确认，签收" }}</button
           ><button
             class="primary"
             v-if="
-              s.detail.run.sponsorMemberId === s.data?.member.id && spec.signoffs.length === spec.requiredMemberIds.length
+              s.canSponsor && s.detail.run.sponsorMemberId === s.data?.member.id && !pending.length
             "
-            :disabled="s.busy || spec.signoffs.length !== spec.requiredMemberIds.length"
+            :disabled="s.busy || !!waiting.length"
             @click="s.act(freeze)"
           >
-            冻结并开始执行
+            {{ waiting.length ? "等待上游" : "冻结并开始执行" }}
           </button>
         </div>
       </div>
@@ -91,14 +96,10 @@ async function freeze() {
     </div>
     <p v-for="t in spec.tasks">{{ t.title }} · {{ t.clauseIds.join("、") }}</p>
     <p>
-      签收 {{ spec.signoffs.length }} / {{ spec.requiredMemberIds.length }} · 待签
-      {{
-        spec.requiredMemberIds
-          .filter((id) => !spec.signoffs.some((x) => x.memberId === id))
-          .map(s.name)
-          .join("、") || "无"
-      }}
+      签收 {{ spec.requiredMemberIds.length - pending.length }} / {{ spec.requiredMemberIds.length }} · 待签 {{ pending.map(s.name).join("、") || "无" }}
     </p>
-    <p v-if="s.detail?.run.status === 'OVERLAP_BLOCKED'">等待上游议题完成后，可再次冻结。</p>
+    <p v-if="waiting.some(r => r.status === 'ABORTED')" role="status">有上游议题已中止，请发起人在下方「议题依赖」中核对是否解除。</p>
+    <p v-else-if="waiting.length">上游完成后会自动重新检查冻结条件。</p>
+    <p v-else-if="s.detail?.run.status === 'OVERLAP_BLOCKED'">请在下方检查重叠范围，声明依赖或调整任务边界。</p>
   </section>
 </template>

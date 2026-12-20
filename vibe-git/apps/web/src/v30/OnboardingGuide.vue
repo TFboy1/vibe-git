@@ -12,7 +12,7 @@ const props = defineProps<{
   copied: boolean;
   invitation: string;
 }>();
-const emit = defineEmits<{ path: [value: typeof props.path]; invite: []; connect: []; start: [message: string] }>();
+const emit = defineEmits<{ path: [value: typeof props.path]; invite: []; connect: []; compose: []; start: [message: string] }>();
 const s = useVNext(),
   guideStage = ref<HTMLElement>(),
   guideLight = usePointerLight(guideStage),
@@ -22,6 +22,7 @@ const s = useVNext(),
 watch(step, (next, prev) => {
   stepDir.value = next >= prev ? "vn-step-forward" : "vn-step-back";
 });
+watch(() => s.spaceId, () => { step.value = 1; });
 const steps = ["连接队友", "连接 AI 助手", "发第一句话"];
 const cli = "codex mcp add vibe-git -- vibe-git mcp";
 async function copyCli() {
@@ -37,14 +38,14 @@ async function copyCli() {
   <template v-if="!path"
     ><slot name="enroll" />
     <div class="vn-guide-again">
-      <button @click="emit('path', 'choice')">使用引导 / 飞书接入</button>
+      <button :disabled="s.busy" @click="emit('path', 'choice')">使用引导 / 飞书接入</button>
     </div></template
   >
   <main
     v-else
     ref="guideStage"
     class="vn-guide vn-stage-host"
-    @keydown.esc="emit('path', '')"
+    @keydown.esc="!$event.isComposing && !s.busy && emit('path', '')"
     @pointermove="guideLight.onPointerMove"
     @pointerleave="guideLight.onPointerLeave"
   >
@@ -52,6 +53,7 @@ async function copyCli() {
     <header class="vn-guide-top">
       <button
         v-if="path !== 'choice'"
+        :disabled="s.busy"
         @click="
           step = 1;
           emit('path', 'choice');
@@ -59,7 +61,7 @@ async function copyCli() {
       >
         ← 选择使用方式</button
       ><span v-else><Icon name="book" :size="17" /> 使用引导</span>
-      <button @click="emit('path', '')">暂时跳过 <Icon name="close" :size="14" /></button>
+      <button :disabled="s.busy" @click="emit('path', '')">{{ s.data ? "返回工作区" : "暂时跳过" }} <Icon name="close" :size="14" /></button>
     </header>
       <section v-if="path === 'choice'" key="choice" class="vn-guide-choice vn-view-enter">
         <div class="vn-guide-intro vn-brand-intro">
@@ -95,8 +97,9 @@ async function copyCli() {
         <nav class="vn-guide-steps" aria-label="网页引导步骤">
           <button
             v-for="(title, i) in steps"
+            :key="title"
             :aria-current="step === i + 1 ? 'step' : undefined"
-            :disabled="i > 0 && !s.data"
+            :disabled="s.busy || (i > 0 && (!s.data || s.readOnly)) || (i === 2 && (!connected || !s.canSponsor))"
             @click="step = i + 1"
           >
             <i>{{ i + 1 }}</i
@@ -108,18 +111,21 @@ async function copyCli() {
               ><h2>第 1 步 · 连接队友</h2>
               <slot v-if="!s.data" name="enroll" />
               <template v-else
-                ><p>你已加入「{{ s.data.space.name }}」。队友打开邀请链接，填个名字就能进，零安装。</p>
-                <button :class="{ 'vn-copied': copied }" :disabled="s.busy || !s.data.canEditRoles" @click="emit('invite')">
+                ><p>你已加入「{{ s.data.space.name }}」。{{ s.data.canEditRoles ? "队友打开邀请链接，填个名字就能加入。" : "如需邀请队友，请联系空间管理员。" }}</p>
+                <button v-if="s.data.canEditRoles" :class="{ 'vn-copied': copied }" :disabled="s.busy" @click="emit('invite')">
                   <Icon :name="copied ? 'check' : 'copy'" />{{ copied ? "邀请链接已复制" : "复制邀请链接发给队友" }}
                 </button>
-                <small v-if="s.network" class="vn-invite-badge">{{ s.inviteBadge }}</small>
-                <input v-if="invitation" aria-label="邀请链接" readonly :value="invitation" />
-                <footer><button class="primary" @click="step = 2">下一步 · 连接 AI 助手</button></footer></template
+                <small v-if="s.network && s.data.canEditRoles" class="vn-invite-badge">{{ s.inviteBadge }}</small>
+                <input v-if="invitation && s.data.canEditRoles" id="vn-invite" aria-label="手动复制邀请链接" readonly :value="invitation" @focus="($event.target as HTMLInputElement).select()" />
+                <footer>
+                  <button v-if="s.readOnly" class="primary" @click="emit('path', '')">以只读身份查看议题</button>
+                  <button v-else class="primary" :disabled="s.busy" @click="step = 2">下一步 · 连接 AI 助手</button>
+                </footer></template
               ></div
             >
             <div v-else-if="step === 2" key="s2" :class="stepDir + '-in'"
               ><h2>第 2 步 · 连接 AI 助手（1 分钟）</h2>
-              <button v-if="!connected" class="primary" @click="emit('connect')">连接你的 AI 助手</button>
+              <button v-if="!connected" class="primary" :disabled="s.busy" @click="emit('connect')">连接你的 AI 助手</button>
               <p v-else class="vn-connected">你的助手已连接</p>
               <details>
                 <summary>研发可选：一键复制本机 Codex / MCP 命令</summary>
@@ -128,22 +134,24 @@ async function copyCli() {
                 ><small role="status">{{ feedback }}</small>
               </details>
               <footer>
-                <button class="primary" :disabled="!connected" @click="step = 3">下一步 · 开始对话</button>
+                <button v-if="!s.canSponsor" class="primary" @click="emit('path', '')">查看我参与的议题</button>
+                <button v-else-if="connected" class="primary" @click="step = 3">下一步 · 开始对话</button>
               </footer></div
             >
             <div v-else key="s3" :class="stepDir + '-in'"
               ><h2>第 3 步 · 发第一句话开始</h2>
-              <p>选一个例子，助手会帮你把要求和验收条件聊清楚。</p>
+              <p>点击下方示例会直接创建议题，助手将与你核对要求和验收条件。</p>
               <div class="vn-starters">
                 <button
                   v-for="prompt in starterPrompts"
-                  :disabled="!connected || s.busy"
+                  :key="prompt"
+                  :disabled="!connected || s.busy || !s.canSponsor"
                   @click="emit('start', prompt)"
                 >
                   {{ prompt }} <Icon name="arrow" />
                 </button>
               </div>
-              <footer><button @click="emit('path', '')">我来写第一句话</button></footer></div
+              <footer><button :disabled="s.busy" @click="emit('compose')">我来写第一句话</button></footer></div
             >
         </div>
       </section>

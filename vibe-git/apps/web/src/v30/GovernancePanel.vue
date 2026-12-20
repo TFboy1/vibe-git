@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import type { v30 as V } from "@vibe-git/protocol";
 import { deliveries, platforms, permissions, formatTime, shortSha } from "./labels";
 import { useVNext } from "./store";
 const s = useVNext();
+const props = defineProps<{ active: boolean }>();
 type Archive = Omit<V.LegacyV20Archive, "content">;
 type Governance = {
   policy: V.SpaceRbacPolicy;
@@ -14,7 +15,9 @@ type Governance = {
 const data = ref<Governance>(),
   archives = ref<Archive[]>([]),
   selected = ref<V.LegacyV20Archive>();
-const admin = computed(() => data.value?.policy.roles[s.data!.member.id] === "space_admin");
+const admin = computed(() => !!s.data?.isSpaceAdmin && data.value?.policy.roles[s.data.member.id] === "space_admin");
+const onlyAdmin = computed(() => Object.values(data.value?.policy.roles ?? {}).filter(r => r === "space_admin").length === 1);
+const failed = ref(false), savedFor = ref("");
 const target = ref(s.data!.member.id),
   platform = ref<V.ImPlatform>("feishu"),
   recipient = ref(""),
@@ -34,41 +37,66 @@ watch(
   platform,
   () => {
     url.value = endpoints[platform.value];
+    recipient.value = appId.value = "";
     accessToken.value = "";
     signingSecret.value = "";
   },
   { immediate: true, flush: "sync" }
 );
 function showConfig(c?: V.ImWebhookConfig) {
+  platform.value = c?.platform ?? "feishu";
   recipient.value = c?.recipient ?? "";
   appId.value = c?.appId ?? "";
-  platform.value = c?.platform ?? "feishu";
   url.value = c?.webhookUrl ?? endpoints[platform.value];
   enabled.value = c?.enabled ?? true;
   accessToken.value = "";
   signingSecret.value = "";
 }
-watch(target, () => showConfig(data.value?.webhooks.find((x) => x.memberId === target.value)));
+watch(target, () => {
+  savedFor.value = "";
+  showConfig(data.value?.webhooks.find((x) => x.memberId === target.value));
+});
+watch(admin, allowed => {
+  if (!allowed) accessToken.value = signingSecret.value = captain.value = "";
+});
 let latest = 0;
 async function load() {
-  const n = ++latest,
-    base = s.base;
-  const [g, a] = await Promise.all([
-    s.api<Governance>(base + "/governance"),
-    s.api<Archive[]>(base + "/migrations/v20-archive")
-  ]);
-  if (n === latest && base === s.base) {
+  const n = ++latest;
+  if (!props.active || !s.data) return;
+  failed.value = false;
+  try {
+    const [g, a] = await Promise.all([
+      s.api<Governance>(s.base + "/governance"),
+      s.api<Archive[]>(s.base + "/migrations/v20-archive")
+    ]);
+    if (n !== latest || !s.data) return;
+    if (!g.policy.roles[target.value]) target.value = s.data.member.id;
     if (!data.value) showConfig(g.webhooks.find((x) => x.memberId === target.value));
     data.value = g;
     archives.value = a;
+  } catch (e) {
+    if (n !== latest) return;
+    failed.value = true;
+    s.fail(e);
   }
 }
-watch(
-  () => s.data,
-  () => load().catch(s.fail),
-  { immediate: true }
-);
+watch([() => props.active, () => s.data], load, { immediate: true });
+onBeforeUnmount(() => { latest++; });
+function changePolicy(event: Event, memberId?: string) {
+  const input = event.target as HTMLInputElement | HTMLSelectElement;
+  const policy = data.value!.policy;
+  const change = input instanceof HTMLInputElement ? { rbacEnabled: input.checked } : { role: input.value };
+  // Keep the displayed policy in sync with the last server acknowledgement.
+  if (input instanceof HTMLInputElement) input.checked = policy.rbacEnabled;
+  else input.value = policy.roles[memberId!]!;
+  if (memberId === s.data?.member.id && !window.confirm("更改自己的管理员角色后，将无法继续管理空间权限。确定继续？")) return;
+  return s.act(async () => {
+    latest++;
+    data.value!.policy = await s.api(s.base + "/rbac" + (memberId ? "/" + encodeURIComponent(memberId) : ""), "PUT", change);
+  });
+}
 async function save() {
+  savedFor.value = "";
   const saved = await s.api<V.ImWebhookConfig>(s.base + "/im/webhooks/" + encodeURIComponent(target.value), "PUT", {
     platform: platform.value,
     recipient: recipient.value,
@@ -78,7 +106,10 @@ async function save() {
     ...(accessToken.value ? { accessToken: accessToken.value } : {}),
     ...(signingSecret.value ? { signingSecret: signingSecret.value } : {})
   });
-  showConfig(saved);
+  if (saved.memberId === target.value) {
+    showConfig(saved);
+    savedFor.value = s.name(saved.memberId);
+  }
 }
 async function migrate() {
   const r = await s.api<V.LegacyV20MigrationResult>(s.base + "/migrations/v20-archive", "POST", {
@@ -91,7 +122,10 @@ const runName = (id: string) => s.data?.runs.find((r) => r.id === id)?.title ?? 
 const percent = (v: number) => (v * 100).toFixed(1) + "%";
 </script>
 <template>
-  <div v-if="data && s.data" class="vn-settings-stack">
+  <div class="vn-settings-stack">
+    <p v-if="failed" role="status">治理数据未更新。<button :disabled="s.busy" @click="load">重新加载</button></p>
+    <p v-else-if="!data" class="vn-muted" role="status">正在读取用量和空间权限…</p>
+    <template v-if="data && s.data">
     <section class="vn-panel vn-setting-section">
       <div class="vn-sec-head">
         <h2>响应闭环</h2>
@@ -212,10 +246,10 @@ const percent = (v: number) => (v * 100).toFixed(1) + "%";
       </div>
       <p v-else class="vn-empty-hint">还没有私聊投递记录。</p>
 
-      <form v-if="admin" class="vn-sub-form vn-im-form" @submit.prevent="s.act(save)">
+      <form v-if="admin" class="vn-sub-form vn-im-form" :inert="s.busy" @input="savedFor = ''" @submit.prevent="s.act(save)">
         <div class="vn-sec-head">
           <h3>成员私聊设置</h3>
-          <p class="vn-field-hint">为每位成员绑定飞书 / 企微 / 钉钉 / Slack 私聊推送通道，留空令牌会沿用已保存凭证。</p>
+          <p class="vn-field-hint">同一成员、平台与应用地址可留空令牌，沿用已保存的凭证。切换成员或平台会清空未保存的输入。</p>
         </div>
         <div v-if="data.webhooks.length" class="vn-usage-chips">
           <span v-for="c in data.webhooks" :key="c.memberId" class="vn-usage-chip">
@@ -250,7 +284,8 @@ const percent = (v: number) => (v * 100).toFixed(1) + "%";
         </div>
         <div class="vn-form-foot-between">
           <label class="vn-check"><input type="checkbox" v-model="enabled" />启用私聊</label>
-          <button :disabled="s.busy">保存私聊设置</button>
+          <span v-if="savedFor" class="vn-connected" role="status">已保存 {{ savedFor }} 的私聊设置</span>
+          <button :disabled="s.busy || !target || !recipient || !url">保存私聊设置</button>
         </div>
       </form>
     </section>
@@ -265,7 +300,7 @@ const percent = (v: number) => (v * 100).toFixed(1) + "%";
           type="checkbox"
           :checked="data.policy.rbacEnabled"
           :disabled="!admin || s.busy"
-          @change="s.act(() => s.api(s.base + '/rbac', 'PUT', { rbacEnabled: !data!.policy.rbacEnabled }))"
+          @change="changePolicy($event)"
         />启用角色权限</label
       >
       <div class="vn-perm-list">
@@ -273,19 +308,14 @@ const percent = (v: number) => (v * 100).toFixed(1) + "%";
           <span>{{ m.displayName }}</span>
           <select
             :value="data.policy.roles[m.id]"
-            :disabled="!admin || s.busy"
-            @change="
-              s.act(() =>
-                s.api(s.base + '/rbac/' + encodeURIComponent(m.id), 'PUT', {
-                  role: ($event.target as HTMLSelectElement).value
-                })
-              )
-            "
+            :disabled="!admin || s.busy || (onlyAdmin && data.policy.roles[m.id] === 'space_admin')"
+            @change="changePolicy($event, m.id)"
           >
             <option v-for="(name, role) in permissions" :key="role" :value="role">{{ name }}</option>
           </select>
         </label>
       </div>
+      <p v-if="admin && onlyAdmin" class="vn-field-hint">空间需要保留一位管理员。要移交权限，请先指定另一位管理员。</p>
     </section>
 
     <section v-if="s.hasLegacyV20 || archives.length" class="vn-panel vn-setting-section">
@@ -305,10 +335,12 @@ const percent = (v: number) => (v * 100).toFixed(1) + "%";
         <button
           v-for="a in archives"
           :key="a.id"
+          :disabled="s.busy"
+          :aria-pressed="selected?.id === a.id"
           @click="
             s.act(async () => {
               selected = await s.api<V.LegacyV20Archive>(s.base + '/migrations/v20-archive/' + a.id);
-            })
+            }, { reload: false })
           "
         >
           {{ a.sourceRoomId }} · {{ formatTime(a.createdAt) }}
@@ -319,5 +351,6 @@ const percent = (v: number) => (v * 100).toFixed(1) + "%";
         <pre class="vn-verbatim">{{ JSON.stringify(selected.content, null, 2) }}</pre>
       </template>
     </section>
+    </template>
   </div>
 </template>

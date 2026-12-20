@@ -1,5 +1,5 @@
 import { v30 as V } from "@vibe-git/protocol";
-import { hash } from "./repository.js";
+import { decisionRevision } from "./decisions.js";
 import { runStatus, type RunTodo } from "./progress.js";
 export { runStatus };
 const plain = (content: string) => ({ tag: "plain_text", content });
@@ -142,10 +142,10 @@ export function grillCard(
     ...(questions.length ? questions.map((q, i) => line("❓ Q" + (i + 1) + " - " + q.title + "\n" + q.body + "\n➡️ 推荐：" + q.recommendedAnswer)) : [line(draft.question)]),
     ...(draft.pendingBranches?.length ? [line("待展开分支：" + draft.pendingBranches.join("、"))] : []),
     ...(!draft.frontierEmpty ? [
-      actions(btn("全部接受推荐，进入下一轮 →", { ...base, action: "grill_accept_recommended" }, true)),
+      ...(questions.length ? [actions(btn("全部接受推荐，进入下一轮 →", { ...base, action: "grill_accept_recommended" }, true))] : []),
       ...(only?.options && only.options.length >= 2 && only.options.length <= 4
         ? [actions(...only.options.map(option => btn(option, { ...base, action: "grill_answer_option", questionId: only.id, option })))] : []),
-      line("直接回复私聊文字可逐题作答或修改某题，或点上方按钮按推荐继续追问"),
+      line(questions.length ? "直接回复私聊文字可逐题作答或修改某题，或点上方按钮按推荐继续追问" : "直接回复私聊文字，补充你的想法或修改意见。"),
       form("提交回答", { ...base, action: "grill_reply" }, [["answer", "你的回答或修改意见"]])
     ] : []),
     ...draft.nodes.flatMap((n) => [
@@ -160,7 +160,8 @@ export function grillCard(
           ]
         : [])
     ]),
-    actions(btn(draft.frontierEmpty ? "设计树已厘清 · 确认我的想法" : "提前确认我的想法", { ...base, action: "grill_freeze" }, !!draft.frontierEmpty)),
+    actions(btn(draft.frontierEmpty ? "设计树已厘清 · 确认我的想法" : questions.length ? "提前确认我的想法" : "确认我的想法",
+      { ...base, action: "grill_freeze" }, !!draft.frontierEmpty || !questions.length)),
     ...(!V.canRunOnHost(member.computeBackend.primary) ? aiForm(base) : [])
   ]);
 }
@@ -210,7 +211,7 @@ const anchor = (a: V.FactAnchor) => {
 };
 export function decisionCard(c: V.DecisionCard, member: V.Member, error?: string) {
   const memberId = member.id;
-  const base = { runId: c.runId, cardId: c.id, memberId, revision: hash(JSON.stringify(c)) };
+  const base = { runId: c.runId, cardId: c.id, memberId, revision: decisionRevision(c) };
   const value = (action: string, extra = {}) => ({ ...base, action, ...extra });
   const els: object[] = [...(error ? [line(error)] : []), line(c.summary), ...c.evidenceAnchors.map((a) => line(anchor(a)))];
   if (c.selectedOutcome)

@@ -14,7 +14,7 @@ import websocket from "@fastify/websocket";
 import { Type as T } from "@sinclair/typebox";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { v30 as V, type CloudflareTunnelStatus } from "@vibe-git/protocol";
-import { badRequest, forbidden, invalidState, unavailable } from "../domain/errors.js";
+import { badRequest, forbidden, invalidState, revisionConflict, unavailable } from "../domain/errors.js";
 import { HostCompute, credentialInput, credentialTestInput, type Transport } from "./compute.js";
 import { LocalCodex, localHostAllowed, type CodexHooks } from "./codex-local.js";
 import { hasSharedComputeCandidate, setSharedComputeEnabled } from "./shared-compute.js";
@@ -30,10 +30,10 @@ import {
 } from "./index-engine.js";
 import { sections, validateFactAnchor } from "./docs-index.js";
 import { GitExporter, exportInput } from "./git-export.js";
-import { decide, proposeD } from "./decisions.js";
-import { context, freezeTree, interview } from "./grill.js";
+import { decide, decisionRevision, proposeD } from "./decisions.js";
+import { context, draftRevision, freezeTree, interview } from "./grill.js";
 import { humanReply, Negotiator } from "./negotiation.js";
-import { check, now, Repository, uid } from "./repository.js";
+import { check, fingerprint, now, Repository, uid } from "./repository.js";
 import { completeRun, completionIssue, ownershipInbox } from "./guardrails.js";
 import { executionRoutes, type Path } from "./execution-routes.js";
 import { freeze, sign, specView } from "./spec.js";
@@ -41,8 +41,9 @@ import { freeze, sign, specView } from "./spec.js";
 const spacePath = "/spaces/:spaceId",
   runPath = spacePath + "/runs/:runId",
   cardPath = runPath + "/cards/:cardId";
-import { cancelInput, createRun, runInput, runPatch, updateRun } from "./create-run.js";
+import { cancelInput, createRun, defaultRunParticipants, runInput, runPatch, updateRun } from "./create-run.js";
 const profile = V.MemberProfile;
+const profileRevision = (m: V.Member) => fingerprint([m.displayName, m.kind, m.roles, m.ownedModuleIds, m.defaultDelegationMode]);
 const sessionName = (id: string) => "vg30_" + id;
 const cookies = (request: FastifyRequest) =>
   Object.fromEntries((request.headers.cookie ?? "").split(";").map((s) => s.trim().split("=")));
@@ -195,7 +196,11 @@ export async function routes(
   app.get<Path>(spacePath + "/docs", async (q) => repo.list("documents", me(q).spaceId));
   app.post<Path>(spacePath + "/docs", async (q) => {
     const s = me(q).spaceId,
-      b = check(V.object({ docId: V.str, title: V.str, markdown: V.str }), q.body);
+      b = check(V.object({
+        docId: V.str, title: V.str, markdown: V.str, expectedRevision: T.Optional(T.Integer({ minimum: 0 }))
+      }), q.body);
+    if (b.expectedRevision !== undefined && b.expectedRevision !== (repo.find("documents", s, b.docId)?.revision ?? 0))
+      throw revisionConflict("文档已有新版本，请核对最新修订后再保存。");
     return uploadDocument(repo, s, b.docId, b.title, b.markdown, embedding);
   });
   app.get<Path>(spacePath + "/docs/:docId/sections", async (q) => {
@@ -284,7 +289,8 @@ export async function routes(
   app.delete<Path>(spacePath + "/members/:memberId/feishu", async q => changeMember(repo, me(q), q.params.memberId, false));
   app.patch<Path>(spacePath + "/me", async (q) => {
     const m = me(q),
-      p = check(profile, q.body);
+      { revision, ...p } = check(V.object({ ...profile.properties, revision: T.Optional(V.str) }), q.body);
+    if (revision && revision !== profileRevision(m)) throw revisionConflict("个人资料已更新，请核对后再保存。");
     return updateProfile(repo, m, p);
   });
   app.post<Path>(spacePath + "/me/credential/test", async (q, reply) => {
@@ -346,6 +352,9 @@ export async function routes(
       space: repo.get("spaces", "", s),
       sharedComputeCandidate: hasSharedComputeCandidate(repo, s, m.id),
       member: m,
+      profileRevision: profileRevision(m),
+      rbacRole: permissions.rbacEnabled ? permissions.roles[m.id] : undefined,
+      defaultParticipantIds: defaultRunParticipants(repo, s, permissions),
       canEditRoles: !permissions.rbacEnabled || permissions.roles[m.id] === "space_admin",
       isSpaceAdmin: permissions.roles[m.id] === "space_admin",
       canManageFeishu: permissions.roles[m.id] === "space_admin",
@@ -423,6 +432,8 @@ export async function routes(
   app.get<Path>(runPath, async (q) => {
     const { member, run } = session(q);
     const tasks = repo.list("tasks", run.id), config = feishu.config(run.spaceId);
+    const cards = repo.list("cards", run.id), facts = context(repo, run, member);
+    const draft = facts.exchanges.at(-1);
     const thread = run.status === "NEGOTIATING" && config.status === "connected" && config.agentRelayEnabled ? repo.find("feishu_threads",run.spaceId,run.id) : undefined;
     return {
       run,
@@ -441,27 +452,31 @@ export async function routes(
       centralFacts: index.semantic(run.spaceId, { query: run.objective.slice(0, 4096), limit: 8 }),
       trees: repo.list("grills", run.id),
       messages: repo.list("messages", run.id),
-      cards: repo.list("cards", run.id),
-      context: context(repo, run, member),
+      cards,
+      cardRevisions: Object.fromEntries(cards.map(card => [card.id, decisionRevision(card)])),
+      draftRevision: draftRevision(run, draft),
+      context: facts,
       spec: run.specSnapshotRevision ? specView(repo, run, member) : null
     };
   });
   app.post<Path>(runPath + "/grill", async (q) => {
     const { member, run } = session(q),
-      b = check(V.object({ mode: V.choice("fast", "full"), input: V.str }), q.body);
-    return interview(repo, adapter, run, member, b.mode, b.input);
+      b = check(V.object({ mode: V.choice("fast", "full"), input: V.str, revision: T.Optional(V.str) }), q.body);
+    const exchange = await interview(repo, adapter, run, member, b.mode, b.input, b.revision);
+    return { ...exchange, draftRevision: draftRevision(run, exchange) };
   });
   app.post<Path>(runPath + "/grill/freeze", async (q) => {
     const { member, run } = session(q),
       b = check(
         V.object({
           nodes: V.GrillTree.properties.nodes,
+          revision: T.Optional(V.str),
           delegationMode: V.DelegationMode,
           attachedDocIds: T.Optional(V.ids)
         }),
         q.body
       );
-    return repo.atomic(() => freezeTree(repo, run, member, b.nodes, b.delegationMode, b.attachedDocIds ?? []));
+    return repo.atomic(() => freezeTree(repo, run, member, b.nodes, b.delegationMode, b.attachedDocIds ?? [], false, b.revision));
   });
   app.post<Path>(runPath + "/negotiate", async (q) => {
     const { member, run } = session(q);
@@ -473,14 +488,19 @@ export async function routes(
     repo.atomic(() => engine.dispatcher.humanAnswered(run, humanReply(repo, run, member.id, b.askId, b.answer)));
     return engine.drive(run.spaceId, run.id, member.id);
   });
+  function currentCard(run: V.Run, id: string, revision?: string) {
+    const card = repo.get("cards", run.id, id);
+    if (revision && decisionRevision(card) !== revision) throw revisionConflict("决策已更新，请核对最新卡片后重试");
+    return card;
+  }
   app.post<Path>(cardPath + "/custom", async (q) => {
     const { member, run } = session(q),
-      b = check(V.object({ statement: V.str, rationale: V.str }), q.body);
+      b = check(V.object({ statement: V.str, rationale: V.str, revision: T.Optional(V.str) }), q.body);
     return proposeD(
       repo,
       adapter,
       run,
-      repo.get("cards", run.id, q.params.cardId),
+      currentCard(run, q.params.cardId, b.revision),
       member.id,
       b.statement,
       b.rationale
@@ -491,13 +511,14 @@ export async function routes(
       b = check(
         V.object({
           action: V.choice("preset", "confirm_d", "withdraw_d", "micro_sync", "agree", "bounce"),
+          revision: T.Optional(V.str),
           text: T.Optional(V.str),
           rationale: T.Optional(V.str)
         }),
         q.body
       );
     return repo.atomic(() =>
-      decide(repo, run, repo.get("cards", run.id, q.params.cardId), member.id, b.action, b.text, b.rationale)
+      decide(repo, run, currentCard(run, q.params.cardId, b.revision), member.id, b.action, b.text, b.rationale)
     );
   });
   app.post<Path>(runPath + "/signoff", async (q) => {
@@ -510,7 +531,8 @@ export async function routes(
   });
   app.post<Path>(runPath + "/freeze", async (q) => {
     const { member, run } = session(q);
-    const result = repo.atomic(() => freeze(repo, run, member));
+    const { specHash } = check(V.object({ specHash: T.Optional(V.str) }), q.body ?? {});
+    const result = repo.atomic(() => freeze(repo, run, member, false, specHash));
     return exporter.afterFreeze(run.spaceId, result, result.status === "FROZEN_EXECUTING");
   });
   app.post<Path>(runPath + "/close", async (q) => {

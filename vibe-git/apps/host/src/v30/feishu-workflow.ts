@@ -1,12 +1,12 @@
 import { v30 as V } from "@vibe-git/protocol";
 import { badRequest, DomainError, forbidden, invalidState, unavailable } from "../domain/errors.js";
-import { createRun } from "./create-run.js";
+import { createRun, defaultRunParticipants } from "./create-run.js";
 import { uploadDocument } from "./index-engine.js";
 import { sections } from "./docs-index.js";
-import { decide, proposeD, requiredVoters } from "./decisions.js";
+import { decide, decisionRevision, proposeD, requiredVoters } from "./decisions.js";
 import { freezeTree, history, interview, saveHistory } from "./grill.js";
 import { humanReply, type Negotiator } from "./negotiation.js";
-import { check, hash, now, Repository, uid } from "./repository.js";
+import { check, fingerprint, hash, now, Repository, uid } from "./repository.js";
 import { authorize, policy } from "./rbac.js";
 import { hasSharedComputeCandidate } from "./shared-compute.js";
 import { settingInput, type SpaceAssistant } from "./assistant.js";
@@ -32,7 +32,6 @@ const summaries: Record<string, string> = {
   CONTRACT_DRAFT: "主持人整理接口契约"
 };
 const textOf = (value: unknown) => (typeof value === "string" ? value.trim() : "");
-const fingerprint = (value: unknown) => hash(JSON.stringify(value));
 const greeting = /^(你好|您好|哈喽|嗨|hi|hello|hey|在吗|开始|帮助|菜单|引导|新手引导|重新开始|新需求|怎么用|\/start|\/help|\/menu|\?|？)[!！。.?？~～\s]*$/i;
 const groupGreeting = /^(?:你(?:好呀|能做什么|会做什么|能帮我做什么)|(?:这个|这个机器人|机器人|群助手)?(?:怎么用|怎么使用)|能帮什么忙)[!！。.?？~～\s]*$/;
 const recorded = { toast: { type: "success", content: "已记录" } };
@@ -384,7 +383,12 @@ export class FeishuWorkflow {
     }
     if (blocked && run.status === "OVERLAP_BLOCKED") {
       const ids = [...new Set([...(run.overlapWarnings ?? []).map(w => w.conflictingRunId), ...run.dependsOnRunIds])];
-      const names = ids.map(up => this.repo.get("runs", run.spaceId, up).title);
+      const upstream = ids.map(up => this.repo.get("runs", run.spaceId, up));
+      const aborted = upstream.filter(up => up.status === "ABORTED" && run.dependsOnRunIds.includes(up.id));
+      if (aborted.length)
+        return this.deliver(c, run.sponsorMemberId, "overlap:" + runId, notice("上游已中止 · " + run.title,
+          aborted.map(up => up.title).join("、") + " 已中止。请在网页的「议题依赖」中核对并处理。"));
+      const names = upstream.filter(up => up.status !== "COMPLETED").map(up => up.title);
       const card = ids.length && ids.every(id => run.dependsOnRunIds.includes(id))
         ? notice("已声明上游依赖 · " + run.title, "正在等待 " + names.join("、") + " 完成")
         : actionNotice("议题等待上游 · " + run.title, names.join("、"), "等上游完成后自动开始",
@@ -725,7 +729,7 @@ export class FeishuWorkflow {
       run = createRun(this.repo, member, {
         title: Array.from(text).slice(0, 38).join(""),
         objective: text,
-        participantMemberIds: this.repo.activeMembers(c.spaceId).map(m => m.id),
+        participantMemberIds: defaultRunParticipants(this.repo, c.spaceId),
         negotiationConfig: { tokenBudget: 100000 }
       });
     }
@@ -1014,7 +1018,10 @@ export class FeishuWorkflow {
           const q = frontier.questions?.find(q => q.id === v.questionId);
           if (!q?.options?.includes(v.option)) throw badRequest("请选择本轮提供的选项");
           answer = q.title + "：" + v.option;
-        } else answer = frontier.questions?.length ? frontier.questions.map(q => q.title + "：" + q.recommendedAnswer).join("\n") : "全部接受推荐，请继续追问。";
+        } else {
+          if (!frontier.questions?.length) throw badRequest("本轮没有推荐答案，请直接回复你的想法");
+          answer = frontier.questions.map(q => q.title + "：" + q.recommendedAnswer).join("\n");
+        }
         this.recordCardMessage(c, member.id, grillKey, open, messageId);
         return this.grill(c, member, run, draft.mode, answer);
       }
@@ -1046,13 +1053,13 @@ export class FeishuWorkflow {
       return show(card, "spec:" + run.id);
     } else {
       const d = this.repo.get("cards", run.id, check(V.str, v.cardId));
-      if (v.revision !== fingerprint(d)) throw invalidState("决策已更新，请核对最新卡片后重试");
+      if (v.revision !== decisionRevision(d)) throw invalidState("决策已更新，请核对最新卡片后重试");
       if (v.action === "custom") {
         if (!requiredVoters(d).includes(member.id) && d.tieBreakerMemberId !== member.id) throw forbidden("这张卡片未分派给你");
         const statement = check(V.str, fields.statement), rationale = check(V.str, fields.rationale);
         return this.withFeedback(c, member, d.id, this.checkingD(d), async () => {
           const latest = this.repo.get("cards", run.id, d.id);
-          if (fingerprint(latest) !== v.revision) throw invalidState("决策已更新，请核对最新卡片后重试");
+          if (decisionRevision(latest) !== v.revision) throw invalidState("决策已更新，请核对最新卡片后重试");
           const updated = await proposeD(this.repo, this.engine.adapter, this.repo.get("runs", c.spaceId, run.id),
             latest, member.id, statement, rationale);
           return decisionCard(updated, member);

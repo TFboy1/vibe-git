@@ -516,14 +516,24 @@ it("跨租户凭证不能访问读写入口，角色限制覆盖旧路由", asyn
   ] as const)
     await f.api(method, b + path, f.pm.token, {}, 403);
   await f.api("GET", f.base + "/runs/" + run.id, f.pm.token, undefined, 404);
+  const before = await f.api("GET", f.base, f.be.token);
+  expect(before.rbacRole).toBeUndefined();
   await f.api("PUT", f.base + "/rbac", f.pm.token, { rbacEnabled: true });
   await f.api("PUT", f.base + "/rbac/" + f.be.id, f.pm.token, { role: "viewer" });
+  const viewer = await f.api("GET", f.base, f.be.token);
+  expect(viewer).toMatchObject({ rbacRole: "viewer", canEditRoles: false });
+  expect(viewer.defaultParticipantIds).not.toContain(f.be.id);
+  expect(viewer.defaultParticipantIds).toContain(f.pm.id);
+  await f.api("POST", f.base + "/runs", f.pm.token, { ...payload, participantMemberIds: [f.be.id] }, 400);
+  expect(f.repo.events(before.space.id, before.eventCursor).map(e => e.kind)).toEqual(["rbac.updated", "rbac.updated"]);
   await f.api("GET", f.base + "/governance", f.be.token);
   await f.api("POST", f.base + "/runs", f.be.token, payload, 403);
   await f.api("PUT", f.base + "/me/credential", f.be.token, {}, 403);
   await f.api("PUT", f.base + "/rbac", f.be.token, { rbacEnabled: false }, 403);
   await f.api("PUT", f.base + "/rbac/" + f.pm.id, f.pm.token, { role: "member" }, 409);
+  expect(await f.api("GET", f.base, f.pm.token)).toMatchObject({ rbacRole: "space_admin", isSpaceAdmin: true });
   await f.api("PUT", f.base + "/rbac/" + f.be.id, f.pm.token, { role: "dri" });
+  expect((await f.api("GET", f.base, f.pm.token)).defaultParticipantIds).toContain(f.be.id);
   await f.api("POST", f.base + "/runs", f.be.token, payload, 403);
   await f.api("PUT", f.base + "/rbac/" + f.be.id, f.pm.token, { role: "sponsor" });
   await f.api("POST", f.base + "/runs", f.be.token, payload);

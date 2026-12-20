@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { v30 as V } from "@vibe-git/protocol";
 import Icon from "../components/Icon.vue";
 import BrandLogo from "./BrandLogo.vue";
@@ -22,7 +22,7 @@ const mode = ref<V.FeishuConnectionMode>("long_connection"),
   origin = ref("");
 const group = ref(""),
   external = ref(false),
-  busy = ref(false),
+  busy = computed(() => s.busy),
   error = ref(""),
   feedback = ref(""),
   binding = ref("");
@@ -47,6 +47,7 @@ async function releaseBot() {
   await s.refresh();
 }
 const canManage = computed(() => !s.data || s.data.canManageFeishu);
+const sameApp = computed(() => config.value?.appId === appId.value && (config.value.apiBaseUrl ?? "") === origin.value);
 const session = ref<V.FeishuRegisterSession>();
 // The generated SVG viewBox counts QR modules, including its quiet zone.
 const qrGrid = computed(() => Number(session.value?.qrSvg?.match(/\bviewBox="0 0 (\d+) \d+"/)?.[1]) || 1);
@@ -59,20 +60,15 @@ const remaining = computed(() => {
 });
 let disposed = false, reading = false;
 const steps = ["应用与权限", "事件接入", "凭证与启动"];
-const url = (suffix: string) => location.origin + "/api/v30/feishu/" + suffix;
+const url = (suffix: string) => (s.network?.publicOrigin ?? location.origin) + "/api/v30/feishu/" + suffix;
 const api = <T,>(path: string, method: "GET" | "POST" | "PUT" = "GET", body?: object) =>
   s.api<T>(s.base + "/feishu/" + path, method, body);
-async function action(work: () => Promise<void>) {
-  if (busy.value) return;
-  busy.value = true;
-  error.value = "";
-  try {
-    await work();
-  } catch (e) {
-    error.value = (e as Error).message;
-  } finally {
-    busy.value = false;
-  }
+function action(work: () => Promise<void>) {
+  return s.act(async () => {
+    feedback.value = error.value = "";
+    try { await work(); }
+    catch (e) { error.value = (e as Error).message; }
+  }, { reload: false });
 }
 async function copy(value: string) {
   try {
@@ -82,14 +78,17 @@ async function copy(value: string) {
     feedback.value = value;
   }
 }
+let configRequest = 0;
 const refresh = async () => {
+  const request = ++configRequest;
   const c = await api<V.FeishuBridgeConfig>("config");
-  if (!disposed && c.spaceId === s.spaceId) config.value = c;
+  if (disposed || request !== configRequest || c.spaceId !== s.spaceId || !canManage.value) return;
+  config.value = c;
   return c;
 };
 async function loadConfig(fetchGroups: boolean) {
   const c = await refresh();
-  if (disposed || c.spaceId !== s.spaceId) return;
+  if (!c) return;
   mode.value = c.connectionMode;
   appId.value = c.appId;
   origin.value = c.apiBaseUrl ?? "";
@@ -97,20 +96,20 @@ async function loadConfig(fetchGroups: boolean) {
   external.value = c.allowExternalAgentReplies;
   if (fetchGroups && c.status === "connected") {
     const result = await api<{ chats: V.FeishuChatSummary[] }>("test", "POST");
-    if (c.spaceId === s.spaceId) groups.value = result.chats;
+    if (!disposed && c.spaceId === s.spaceId && c.appId === config.value?.appId) groups.value = result.chats;
   }
 }
 watch(
-  () => s.data?.space.id,
-  async (id) => {
+  [() => s.spaceId, canManage],
+  async ([id]) => {
+    configRequest++;
     session.value = config.value = undefined;
     groups.value = [];
+    appId.value = group.value = botOwner.value = botApp.value = botOpen.value = origin.value = "";
+    external.value = false;
     appSecret.value = token.value = encrypt.value = binding.value = error.value = feedback.value = "";
     if (!id) return;
-    if (!canManage.value) {
-      step.value = 3;
-      return;
-    }
+    if (!canManage.value) return;
     try {
       await loadConfig(true);
     } catch (e) {
@@ -136,11 +135,12 @@ async function register() {
     });
     await s.init(space.id);
   }
+  if (disposed || !canManage.value || !s.spaceId) return;
   await accept(await api("register/start", "POST", { domain: domain.value }));
 }
 async function poll() {
   const current = session.value;
-  if (!current || !pending.value || reading || busy.value) return;
+  if (!current || !pending.value || reading || busy.value || document.hidden || disposed) return;
   reading = true;
   try {
     const state = await api<V.FeishuRegisterSession>("register/" + current.sessionId);
@@ -159,21 +159,39 @@ watch(() => s.feishuConnected, (event) => {
   if (session.value?.sessionId === event.sessionId) void poll();
   else if (!busy.value) void loadConfig(true).catch(e => { error.value = e.message; });
 });
-const qrTimer = setInterval(() => {
-  if (pending.value) { clock.value = Date.now(); void poll(); }
-}, 1000);
-const timer = setInterval(() => {
-  if (config.value?.enabled && !busy.value && !pending.value) void refresh().catch(() => {});
-}, 10000);
-onBeforeUnmount(() => { disposed = true; clearInterval(qrTimer); clearInterval(timer); });
+let timer: ReturnType<typeof setTimeout> | undefined;
+function schedule() {
+  clearTimeout(timer);
+  if (disposed || document.hidden || !canManage.value || !(pending.value || config.value?.enabled)) return;
+  timer = setTimeout(async () => {
+    if (pending.value) {
+      clock.value = Date.now();
+      await poll();
+    } else if (!busy.value) await refresh().catch(() => {});
+    schedule();
+  }, pending.value ? 1000 : 10000);
+}
+watch([pending, () => config.value?.enabled], schedule);
+onMounted(() => document.addEventListener("visibilitychange", schedule));
+onBeforeUnmount(() => {
+  disposed = true;
+  clearTimeout(timer);
+  document.removeEventListener("visibilitychange", schedule);
+});
 async function start() {
+  if (mode.value === "webhook" && !token.value && !encrypt.value && !(sameApp.value && (config.value?.hasVerificationToken || config.value?.hasEncryptKey))) {
+    step.value = 2;
+    throw new Error("HTTP 回调需要填写 Verification Token 或 Encrypt Key。");
+  }
+  if (!sameApp.value && config.value?.hasAppSecret && !window.confirm("切换飞书应用或服务地址会重置原有机器人连接与相关配置。确定继续？")) return;
+  configRequest++;
   const body = {
     appId: appId.value.trim(),
     connectionMode: mode.value,
     ...(origin.value ? { apiBaseUrl: origin.value } : {}),
     ...(appSecret.value ? { appSecret: appSecret.value } : {}),
-    ...(token.value ? { verificationToken: token.value } : {}),
-    ...(encrypt.value ? { encryptKey: encrypt.value } : {})
+    ...(mode.value === "webhook" && token.value ? { verificationToken: token.value } : {}),
+    ...(mode.value === "webhook" && encrypt.value ? { encryptKey: encrypt.value } : {})
   };
   config.value = await api("config", "PUT", body);
   appSecret.value = token.value = encrypt.value = "";
@@ -197,7 +215,7 @@ async function saveGroup() {
 </script>
 <template>
   <section>
-    <template v-if="config?.status === 'connected' && !pending">
+    <template v-if="canManage && config?.status === 'connected' && !pending">
       <div class="vn-guide-body fs-connected">
         <div class="vn-brand-intro">
           <div>
@@ -208,7 +226,7 @@ async function saveGroup() {
           </div>
           <BrandLogo variant="stage" />
         </div>
-        <footer><button class="primary" @click="aiReady ? emit('finish') : emit('connect')">{{ aiReady ? '进入工作区 →' : '下一步：连接 AI 助手 →' }}</button></footer>
+        <footer><button class="primary" :disabled="busy" @click="aiReady ? emit('finish') : emit('connect')">{{ aiReady ? '进入工作区 →' : '下一步：连接 AI 助手 →' }}</button></footer>
       </div>
       <details class="fs-details fs-relay">
         <summary>高级（可选）：把 AI 内部协商过程直播到飞书群</summary>
@@ -222,7 +240,7 @@ async function saveGroup() {
           @change="action(saveGroup)" />允许群里其他外部 AI 机器人直接回复参与协商</label>
         <p><small id="relay-hint">仅在团队成员有自己独立部署的飞书机器人时才需要勾选</small></p>
         <button :disabled="busy || !!group" @click="action(createGroup)">自动建协商群</button>
-        <form v-if="group" class="vn-setting-form" @submit.prevent="action(inviteBot)">
+        <form v-if="group" class="vn-setting-form" :inert="busy" @submit.prevent="action(inviteBot)">
           <h3>邀请同租户机器人</h3><label>所属队友<select required v-model="botOwner"><option value="">选择成员</option>
             <option v-for="m in s.data?.members" :value="m.id">{{ m.displayName }}</option></select></label>
           <label>外部机器人 App ID<input required v-model.trim="botApp" placeholder="cli_xxx" /></label>
@@ -235,7 +253,7 @@ async function saveGroup() {
     <template v-else-if="canManage">
       <div class="vn-guide-intro vn-brand-intro">
         <div>
-          <p class="fs-method">扫码一键接入（推荐，30 秒搞定）</p>
+          <p class="fs-method">扫码接入 · 推荐</p>
           <h1>手机飞书扫一扫，自动创建并接入</h1>
           <p>自动开启机器人、预填全部所需权限与事件，扫码确认后自动连接长连接，无需手动复制 App ID / Secret。</p>
         </div>
@@ -273,21 +291,23 @@ async function saveGroup() {
         </template>
       </div>
     </template>
-    <p v-else>飞书接入由空间管理员配置。已有机器人时，你可以绑定自己的身份。</p>
-    <details v-if="config?.enabled || !canManage" class="fs-details">
+    <p v-else>飞书接入由空间管理员配置。{{ s.readOnly ? "当前身份仅可查看议题。" : "已有机器人时，你可以绑定自己的身份。" }}</p>
+    <details v-if="!s.readOnly && (config?.enabled || !canManage)" class="fs-details">
       <summary>已有网页身份？绑定到飞书</summary>
       <p>首次私聊机器人时发送此口令，即可沿用本人的算力和团队角色。口令十分钟内有效。</p>
-      <button @click="action(async () => {
+      <button :disabled="busy" @click="action(async () => {
         binding = (await api<{ command: string }>('link', 'POST')).command;
         await copy(binding);
       })">复制我的绑定口令</button>
       <code v-if="binding">{{ binding }}</code>
     </details>
-    <details class="fs-details">
+    <details v-if="canManage && !pending" class="fs-details">
     <summary>已有飞书应用或需要 HTTP 回调？手动配置</summary>
     <nav class="vn-guide-steps" aria-label="飞书引导步骤">
       <button
         v-for="(title, i) in steps"
+        :key="title"
+        :disabled="busy"
         :aria-current="step === i + 1 ? 'step' : undefined"
         @click="step = i + 1"
       >
@@ -352,16 +372,16 @@ async function saveGroup() {
         ><h2>第 3 步 · 填入凭证一键启动</h2>
         <slot v-if="!s.data" name="enroll" />
         <template v-else
-          ><form v-if="canManage" @submit.prevent="action(start)">
+          ><form v-if="canManage" :inert="busy" @submit.prevent="action(start)">
             <div class="vn-credentials">
-              <label>App ID<input required v-model="appId" placeholder="cli_…" /></label>
+              <label>App ID<input required v-model.trim="appId" placeholder="cli_…" /></label>
               <label
                 >App Secret<input
                   type="password"
-                  :required="!config?.hasAppSecret"
+                  :required="!sameApp || !config?.hasAppSecret"
                   v-model="appSecret"
                   autocomplete="new-password"
-                  :placeholder="config?.hasAppSecret ? '••••••••' : '输入飞书应用密钥'"
+                  :placeholder="sameApp && config?.hasAppSecret ? '已保存，留空沿用' : '输入飞书应用密钥'"
               /></label>
             </div>
             <details>
@@ -370,7 +390,7 @@ async function saveGroup() {
                 >OpenAPI 基址<input v-model.trim="origin" type="url" placeholder="https://open.feishu.cn"
               /></label>
             </details>
-            <button class="primary" :disabled="busy">{{ busy ? "正在处理…" : "测试连接并启用" }}</button>
+            <button class="primary" :disabled="busy || !appId">{{ busy ? "正在处理…" : "测试连接并启用" }}</button>
             <button
               v-if="config?.enabled"
               class="vn-danger"
@@ -387,14 +407,14 @@ async function saveGroup() {
             </button>
           </form>
           <p v-if="config?.lastError" role="status">{{ config.lastError }}</p>
-          <footer><button @click="emit('finish')">返回工作区</button></footer></template
+          <footer><button :disabled="busy" @click="emit('finish')">返回工作区</button></footer></template
         >
       </div>
     </div>
     </details>
     <p v-if="feedback" role="status">{{ feedback }}</p>
     <p v-if="error" class="vn-error" role="alert">{{ error }}</p>
-    <button v-if="canManage && config?.appId" class="vn-danger" :disabled="busy" @click="action(releaseBot)">解绑并释放机器人</button>
+    <button v-if="canManage && config?.appId && !pending" class="vn-danger" :disabled="busy" @click="action(releaseBot)">解绑并释放机器人</button>
   </section>
 </template>
 <style scoped>

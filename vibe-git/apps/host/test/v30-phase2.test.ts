@@ -237,7 +237,11 @@ it("真实双仓与 PRD → 事实先查 → 主持和成员查证 → 接口契
     expect(V.conforms(V.RepositoryMirror, m)).toBe(true);
     expect(m.commitSha).toBe(r.sha);
   }
-  await request("POST", base + "/docs", { docId: "prd", title: "Sessions PRD", markdown: prd }, fc);
+  const doc = { docId: "prd", title: "Sessions PRD", markdown: prd, expectedRevision: 0 };
+  const oversized = await request("POST", base + "/docs", { ...doc, markdown: '"'.repeat(V.MAX_REQUEST_BYTES / 2) }, fc, 413);
+  expect(oversized.json().error).toContain("600 KiB");
+  expect((await request("POST", base + "/docs", doc, fc)).json().revision).toBe(1);
+  expect((await request("POST", base + "/docs", { ...doc, markdown: "旧草稿" }, fc, 409)).json().code).toBe("REVISION_CONFLICT");
   const target = join(f.root, "published.git");
   mkdirSync(target);
   git(target, "init", "--bare");

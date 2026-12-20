@@ -1,11 +1,17 @@
 import { Type as T } from "@sinclair/typebox";
 import { v30 as V } from "@vibe-git/protocol";
 import { badRequest, forbidden, invalidState } from "../domain/errors.js";
-import { now, uid, type Repository } from "./repository.js";
+import { fingerprint, now, uid, type Repository } from "./repository.js";
 import { checkEvidence, grillAnchor, keyOf, publishSpec, statements } from "./spec.js";
 import { type HostCompute } from "./compute.js";
 
 export const requiredVoters = (c: V.DecisionCard) => [...new Set([...c.approverMemberIds, ...c.cosignerMemberIds])];
+export function decisionRevision(card: V.DecisionCard) {
+  const outcome = card.selectedOutcome;
+  // The proposal and its author stay fixed while independent cosignatures arrive.
+  if (card.status !== "AWAITING_COSIGN" || !outcome) return fingerprint(card);
+  return fingerprint({ ...card, selectedOutcome: { ...outcome, decidedByMemberIds: outcome.decidedByMemberIds.slice(0, 1) } });
+}
 export function decisionRoute(
   category: V.DecisionCard["category"],
   run: V.Run,

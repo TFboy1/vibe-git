@@ -64,8 +64,8 @@ function send(kind: V.TaskSignal["kind"]) {
 <template>
   <details>
     <summary>记录新发现或反馈阻塞</summary>
-    <label>你的发现<textarea v-model.trim="summary" placeholder="发生了什么？对交付有什么影响？" /></label>
-    <fieldset v-if="options.length">
+    <label>你的发现<textarea v-model.trim="summary" :readonly="s.busy" placeholder="发生了什么？对交付有什么影响？" /></label>
+    <fieldset v-if="options.length" :disabled="s.busy">
       <legend>关联依据（报告阻塞至少选一项）</legend>
       <label v-for="o in options" :key="o.key" class="vn-check vn-line"
         ><input type="checkbox" :value="o.key" v-model="selected" />{{ o.label }}</label
@@ -101,7 +101,7 @@ function send(kind: V.TaskSignal["kind"]) {
           ><label>访谈记录<input required v-model.trim="custom.grillTreeId" /></label
           ><label>边界编号<input required v-model.trim="custom.nodeId" /></label
         ></template>
-        <button>选用来源</button>
+        <button :disabled="s.busy">选用来源</button>
       </form>
     </details>
     <div class="vn-actions">

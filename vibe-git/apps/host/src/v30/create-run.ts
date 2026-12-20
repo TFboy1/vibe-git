@@ -1,10 +1,24 @@
+import { isDeepStrictEqual } from "node:util";
 import { v30 as V } from "@vibe-git/protocol";
 import { Type as T, type Static } from "@sinclair/typebox";
-import { badRequest, forbidden, invalidState } from "../domain/errors.js";
+import { badRequest, forbidden, invalidState, revisionConflict } from "../domain/errors.js";
 import { authorize, policy } from "./rbac.js";
 import { now, uid, type Repository } from "./repository.js";
-export function defaultRunParticipants(repo: Repository, spaceId: string) {
-  return repo.activeMembers(spaceId).map(member => member.id);
+export function defaultRunParticipants(repo: Repository, spaceId: string, p = policy(repo, spaceId)) {
+  return Object.keys(p.roles).filter(id => !p.rbacEnabled || p.roles[id] !== "viewer");
+}
+export function upstreamRun(repo: Repository, spaceId: string, id: string) {
+  const run = repo.get("runs", spaceId, id);
+  if (run.status === "ABORTED") throw badRequest("上游议题「" + run.title + "」已中止，请重新选择依赖。");
+  return run;
+}
+function checkParticipants(repo: Repository, spaceId: string, ids: string[]) {
+  const p = policy(repo, spaceId);
+  for (const id of ids) {
+    repo.activeMember(spaceId, id);
+    if (p.rbacEnabled && p.roles[id] === "viewer")
+      throw badRequest("只读成员无法提交想法或签收，请调整参与人后重试。");
+  }
 }
 export const runInput = V.object({
   title: V.str,
@@ -24,9 +38,9 @@ export function createRun(repo: Repository, member: V.Member, b: Static<typeof r
     b.negotiationConfig.hardOfflineTimeoutSec <= (b.negotiationConfig.softOfflineTimeoutSec ?? 900)
   )
     throw badRequest("硬超时必须晚于软超时");
-  for (const id of [member.id, ...b.participantMemberIds]) repo.activeMember(s, id);
-  for (const id of [...(b.dependsOnRunIds ?? []), ...(b.parentRunId ? [b.parentRunId] : [])])
-    repo.get("runs", s, id);
+  checkParticipants(repo, s, [member.id, ...b.participantMemberIds]);
+  if (b.parentRunId) repo.get("runs", s, b.parentRunId);
+  for (const id of b.dependsOnRunIds ?? []) upstreamRun(repo, s, id);
   const run: V.Run = {
     ...b,
     id: uid(),
@@ -49,9 +63,10 @@ export function createRun(repo: Repository, member: V.Member, b: Static<typeof r
   });
 }
 
-export const runPatch = T.Object({
+const editable = {
   title: T.Optional(V.str), objective: T.Optional(V.str), participantMemberIds: T.Optional(V.ids)
-}, { minProperties: 1, additionalProperties: false });
+};
+export const runPatch = V.object({ ...editable, expected: T.Optional(V.object(editable)) });
 export const cancelInput = V.object({ reason: T.Optional(V.str) });
 
 export function managedRun(repo: Repository, member: V.Member, id: string, cancel = false) {
@@ -67,13 +82,17 @@ export function managedRun(repo: Repository, member: V.Member, id: string, cance
 export function updateRun(repo: Repository, member: V.Member, id: string, patch: Static<typeof runPatch>) {
   return repo.atomic(() => {
     const run = managedRun(repo, member, id);
+    if (!patch.title && !patch.objective && !patch.participantMemberIds) throw badRequest("请选择要修改的议题内容");
+    const expected = patch.expected;
+    if (expected && (Object.keys(expected) as (keyof typeof editable)[]).some(key => !isDeepStrictEqual(expected[key], run[key])))
+      throw revisionConflict("议题内容已更新，请核对最新内容后再保存。");
     if (run.status !== "GRILLING" && (patch.objective !== undefined || patch.participantMemberIds !== undefined))
       throw invalidState("只能在梳理边界阶段修改目标和参与人");
     if (patch.title !== undefined) run.title = patch.title.trim();
     if (patch.objective !== undefined) run.objective = patch.objective.trim();
     const before = run.participantMemberIds;
     if (patch.participantMemberIds) {
-      for (const id of patch.participantMemberIds) if (!before.includes(id)) repo.activeMember(run.spaceId, id);
+      checkParticipants(repo, run.spaceId, patch.participantMemberIds.filter(id => !before.includes(id)));
       const frozen = repo.list("grills", run.id).map(t => t.ownerMemberId);
       run.participantMemberIds = [...new Set([run.sponsorMemberId, ...patch.participantMemberIds, ...frozen])];
     }

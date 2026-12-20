@@ -2,7 +2,7 @@ import { v30 as V } from "@vibe-git/protocol";
 import { badRequest, DomainError, forbidden, invalidState } from "../domain/errors.js";
 import { hash, now, uid, type Repository } from "./repository.js";
 import { checkEvidence, freeze, origins, publishSpec } from "./spec.js";
-import { createRun } from "./create-run.js";
+import { createRun, defaultRunParticipants, upstreamRun } from "./create-run.js";
 
 const unique = <T>(items: T[]) => [...new Set(items)];
 const sameRepo = (a: V.WorkstreamTask, b: V.WorkstreamTask) => !a.repoId || !b.repoId || a.repoId === b.repoId;
@@ -101,19 +101,26 @@ export function overlaps(repo: Repository, run: V.Run): V.CrossRunOverlapWarning
 export function resolveOverlap(repo: Repository, run: V.Run, actor: V.Member, input: V.OverlapResolution) {
   if (actor.id !== run.sponsorMemberId) throw forbidden("仅发起人可调整 Run 边界与依赖");
   if (run.status !== "OVERLAP_BLOCKED") throw invalidState("当前 Run 未被重叠门禁阻塞");
-  if (input.action === "declare_dependency") {
+  if (input.action === "release_aborted_dependency") {
+    const id = input.upstreamRunId;
+    if (!run.dependsOnRunIds.includes(id) || repo.get("runs", run.spaceId, id).status !== "ABORTED")
+      throw invalidState("仅能解除已中止的上游依赖");
+    run.dependsOnRunIds = run.dependsOnRunIds.filter(up => up !== id);
+  } else if (input.action === "declare_dependency") {
     const visited = new Set<string>();
     function visit(id: string) {
       if (id === run.id) throw badRequest("Run 依赖成环");
       if (visited.has(id)) return;
       visited.add(id);
-      repo.get("runs", run.spaceId, id).dependsOnRunIds.forEach(visit);
+      upstreamRun(repo, run.spaceId, id).dependsOnRunIds.forEach(visit);
     }
     input.dependsOnRunIds.forEach(visit);
     run.dependsOnRunIds = unique([...run.dependsOnRunIds, ...input.dependsOnRunIds]);
+  }
+  if (input.action !== "adjust_boundaries") {
     repo.put("runs", run.spaceId, run.id, run);
     repo.event(run.spaceId, run.id, "run.dependencies_updated", run.id);
-    return freeze(repo, run, actor);
+    return freeze(repo, run, actor, false, input.action === "release_aborted_dependency" ? input.specHash : undefined);
   }
   for (const { taskId, ...bounds } of input.tasks) {
     const task = repo.get("tasks", run.id, taskId);
@@ -165,10 +172,10 @@ function assignee(task: V.WorkstreamTask, actor: V.Member) {
   if (task.assigneeMemberId !== actor.id) throw forbidden("仅任务负责人可执行");
 }
 function child(repo: Repository, run: V.Run, actor: V.Member, title: string, objective: string) {
-  const members = repo.activeMembers(run.spaceId).filter(m => run.participantMemberIds.includes(m.id));
-  const sponsor = members.find(m => m.id === run.sponsorMemberId) ?? actor;
+  const members = defaultRunParticipants(repo, run.spaceId).filter(id => run.participantMemberIds.includes(id));
+  const sponsor = members.includes(run.sponsorMemberId) ? repo.activeMember(run.spaceId, run.sponsorMemberId) : actor;
   return createRun(repo, sponsor, { title, objective, parentRunId: run.id,
-    participantMemberIds: members.map(m => m.id), negotiationConfig: run.negotiationConfig });
+    participantMemberIds: members, negotiationConfig: run.negotiationConfig });
 }
 export function signal(
   repo: Repository,

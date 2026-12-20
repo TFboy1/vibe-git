@@ -12,6 +12,7 @@ import { badRequest, forbidden, invalidState, notFound } from "../domain/errors.
 export const uid = randomUUID;
 export const now = () => new Date().toISOString();
 export const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+export const fingerprint = (value: unknown) => hash(JSON.stringify(value));
 export const secret = () => randomBytes(32).toString("base64url");
 export function check<S extends TSchema>(schema: S, value: unknown): Static<S> {
   if (!V.conforms(schema, value)) throw badRequest("字段缺失或格式不符合 v30 协议");

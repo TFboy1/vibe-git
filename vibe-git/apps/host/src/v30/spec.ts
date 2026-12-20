@@ -1,5 +1,5 @@
 import { v30 as V } from "@vibe-git/protocol";
-import { invalidState, forbidden } from "../domain/errors.js";
+import { invalidState, forbidden, revisionConflict } from "../domain/errors.js";
 import { type Repository, hash, now } from "./repository.js";
 import { overlaps, unlock } from "./guardrails.js";
 import { requireAnchor } from "./docs-index.js";
@@ -160,10 +160,11 @@ export function sign(repo: Repository, run: V.Run, member: V.Member, digest: str
   repo.put("signoffs", run.id, member.id, { memberId: member.id, runId: run.id, specHash: digest, signedAt: now() });
   repo.event(run.spaceId, run.id, "member.signed", member.id);
 }
-export function freeze(repo: Repository, run: V.Run, member: V.Member, automatic = false) {
+export function freeze(repo: Repository, run: V.Run, member: V.Member, automatic = false, specHash?: string) {
   if (run.sponsorMemberId !== member.id) throw forbidden("仅发起人可以冻结 Run");
   if (run.status !== "AWAITING_SIGNOFF" && run.status !== "OVERLAP_BLOCKED") throw invalidState("尚未进入签收");
   const view = specView(repo, run, member);
+  if (specHash && specHash !== view.specHash) throw revisionConflict("规范已更新，请核对最新签收稿后再冻结");
   if (view.requiredMemberIds.some((id) => !view.signoffs.some((s) => s.memberId === id)))
     throw invalidState("仍有成员尚未显式签收");
   const pendingDependencies = run.dependsOnRunIds.filter(

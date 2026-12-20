@@ -92,6 +92,13 @@ async function checkPending(page, input, path, send) {
   try {
     await visible(page.locator(".vn-pending-chat .user").getByText(input, { exact: true }));
     await visible(page.locator(".vn-pending-chat").getByRole("status").filter({ hasText: "助手正在思考..." }));
+    assert.ok(await btn(page.locator(".vn-composer"), "发送").isDisabled());
+    if (path === "/runs") {
+      const next = label(page, "对话消息");
+      await next.fill("正在写下一句");
+      await next.press("Enter");
+      assert.equal(await next.inputValue(), "正在写下一句");
+    }
   } finally { gate.resolve(); }
   return response;
 }
@@ -146,7 +153,23 @@ async function checkMobile(page, capture = false) {
       const image = await page.screenshot({ path: join(shots, "13-mobile-vnext.png"), animations: "disabled" });
       assert.deepEqual([image.readUInt32BE(16), image.readUInt32BE(20)], [390, 844]);
       assert.ok(image.length > 12000);
-      out("390×844 真实聊天及输入区横向溢出 0，移动抽屉可点击遮罩或按 Escape 关闭并还原焦点");
+      assert.ok(await page.locator(".vn-progress-people").evaluate(el => el.children.length === 4 && el.scrollWidth <= el.clientWidth + 1),
+        "手机上四人进度应完整可见");
+      const composer = label(page, "对话消息"), saved = await composer.inputValue();
+      try {
+        await composer.fill("第一行\n第二行\n第三行\n第四行\n第五行");
+        await page.evaluate(() => {
+          Object.defineProperty(visualViewport, "height", { configurable: true, value: 390 });
+          visualViewport.dispatchEvent(new Event("resize"));
+        });
+        await visible(page.locator(".vn-overview-toggle"));
+        const bottom = await page.locator(".vn-composer").evaluate(el => el.getBoundingClientRect().bottom);
+        assert.ok(bottom <= 391, "软键盘弹出时发送按钮被遮挡");
+      } finally {
+        await page.evaluate(() => { delete visualViewport.height; visualViewport.dispatchEvent(new Event("resize")); });
+        await composer.fill(saved);
+      }
+      out("390×844 四人进度完整可见，软键盘下多行输入区可用，移动抽屉关闭后还原焦点");
     }
   } finally {
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -204,11 +227,12 @@ async function walkthrough() {
     return page;
   }
   async function settings(p, tab) {
-    if (!(await p.locator("dialog").isVisible())) await btn(p,"更多与设置").click();
+    if (!(await p.locator("dialog.vn-drawer[open]").isVisible())) await btn(p,"更多与设置").click();
     await btn(p,tab).click();
   }
   async function closeSettings(p) {
-    if (await p.locator("dialog").isVisible()) await btn(p,"关闭设置").click();
+    if (await p.locator("dialog.vn-drawer[open]").isVisible()) await btn(p,"关闭设置").click();
+    await p.locator("dialog.vn-drawer").waitFor({ state: "hidden" });
   }
   async function expand(scope, caption) {
     const el = scope.locator("summary").filter({hasText:caption}).first();
@@ -236,7 +260,25 @@ async function walkthrough() {
     assert.equal(await label(p,"模型（可选）").inputValue(), "host-codex-fixture");
     const member = await mutate(p, activate, "/codex/activate");
     assert.deepEqual(member.computeBackend, { primary: { kind: "codex_local", model: "host-codex-fixture", localRunnerNodeId: "host-local-codex" } });
-    await visible(label(p,"对话消息"));
+    const composer = label(p,"对话消息");
+    await visible(composer);
+    await composer.fill("　\n ");
+    assert.ok(await btn(p,"发送").isDisabled());
+    await composer.fill("中文输入法选词");
+    await composer.dispatchEvent("keydown", { key:"Enter", code:"Enter", keyCode:229, isComposing:true, bubbles:true });
+    await composer.press("Shift+Enter");
+    assert.equal(await composer.inputValue(), "中文输入法选词\n");
+    await p.emulateMedia({ reducedMotion:"reduce" });
+    await p.locator(".vn-welcome .vn-cat-live").waitFor({ state:"hidden" });
+    await btn(p,"空间助手").click();
+    assert.equal(await composer.inputValue(), "");
+    await composer.fill("助手独立草稿");
+    await btn(p,"返回首页").click();
+    assert.equal(await composer.inputValue(), "中文输入法选词\n");
+    assert.equal(await p.locator(".vn-composer").evaluate(el => el.getAnimations({subtree:true}).length), 0);
+    await p.emulateMedia({ reducedMotion:"no-preference" });
+    await visible(p.locator(".vn-welcome .vn-cat-live"));
+    out("中文选词、换行、空白拦截、草稿隔离和减少动态效果");
     assert.equal(await p.locator(".ai-setup,.vn-connect,.vn-ai-pill").count(), 0);
     const list = await (await p.request.get(origin + "/api/v30/spaces")).json();
     assert.equal(list.hasLegacyV20, false);
@@ -264,6 +306,15 @@ async function walkthrough() {
     ]);
     await p.locator(".vn-pending-chat").waitFor({ state: "hidden" });
     assert.equal(exchange.nodes[0].statement, "已有用户保持登录");
+    assert.equal(await composer.inputValue(), "正在写下一句");
+    assert.equal(await p.locator(".vn-accept-round").count(), 0);
+    const draft = p.locator(".vn-boundary").first();
+    await expand(draft, "微调明细");
+    await expand(draft, "高级标识");
+    const anchors = label(draft, "事实锚点 JSON"), original = await anchors.inputValue();
+    await anchors.fill("[123]");
+    assert.ok(await p.getByRole("button",{name:/确认我的想法$/}).isDisabled());
+    await anchors.fill(original);
     const tree = await mutate(p,p.getByRole("button",{name:/确认我的想法$/}),"/grill/freeze");
     const run = await mutate(p,btn(p,"让 AI 自动对齐"),"/negotiate");
     assert.equal(run.status, "AWAITING_SIGNOFF");
@@ -378,9 +429,15 @@ async function walkthrough() {
     }
     await settings(p,"我的资料与 AI 算力");
     await btn(p,"个人 API Key").click();
-    await visible(p.getByPlaceholder("••••••••"));
+    await visible(key);
+    assert.match(await key.getAttribute("placeholder"), /已保存/);
     assert.equal(await key.inputValue(),"");
     if (role === "pm") {
+      await key.fill("provider-specific-draft");
+      await btn(p,"DeepSeek").click();
+      assert.equal(await key.inputValue(), "");
+      assert.ok(await btn(p,"测试连接").isDisabled());
+      await btn(p,"OpenAI").click();
       assert.ok((await mutate(p,btn(p,"测试连接"),"/me/credential/test")).ok);
       out("AI 面板显示连接延迟，校验后保存，新密钥与已保存凭据均可测试");
     }
@@ -424,7 +481,7 @@ async function walkthrough() {
   await btn(p, "复制邀请链接").click();
   await visible(btn(p.locator(".vn-assistant"), "邀请链接已复制"));
   assert.equal(await p.evaluate(()=>navigator.clipboard.readText()), inviteReply.inviteUrl);
-  await btn(p,"返回议题").click();
+  await btn(p,"返回首页").click();
   assert.equal((await get()).runs.length, 0);
   await settings(p,"代码仓与文档");
   for (const [id, dir] of [["demo-fe", repos.fe], ["demo-be", repos.be]]) {
@@ -468,7 +525,7 @@ async function walkthrough() {
   await removal();
   await mutate(p, btn(p,"确认执行"), "/assistant/confirm");
   assert.ok(!(await get("/mirrors")).some(m => m.repoId === "chat-demo"));
-  await btn(p,"返回议题").click();
+  await btn(p,"返回首页").click();
   out("无议题时可请求设置指南、复制邀请，在主聊天同步及添加镜像并取消或确认删除");
   await settings(p,"通知与团队治理");
   const imForm = p.locator("form").filter({ has: p.getByRole("heading", { name: "成员私聊设置" }) });
@@ -496,18 +553,23 @@ async function walkthrough() {
     if (members.length!==all.length) {
       await settings(p,"我的资料与 AI 算力");
       await expand(p,"下一议题的参与人");
-      await label(p,"邀请空间全员").uncheck();
+      await label(p,"邀请所有可参与的成员").uncheck();
       for (const u of all.filter(u=>u!==pm)) await label(p,u.name).setChecked(members.includes(u));
       await closeSettings(p);
     }
     const starter=btn(p,goal);
     const quick=await starter.count();
-    if (!quick) await label(p,"对话消息").fill(goal);
+    const homeDraft = "尚未发出的另一条想法";
+    await label(p,"对话消息").fill(quick ? homeDraft : goal);
     const [run]=await Promise.all([
       mutate(p,quick ? starter : btn(p,"发送"),"/runs"),
       p.waitForResponse(r=>r.request().method()==="POST" && new URL(r.url()).pathname.endsWith("/grill"))
     ]);
     assert.deepEqual([...run.participantMemberIds].sort(),members.map(u=>u.id).sort());
+    if (quick) {
+      assert.equal(run.objective,goal);
+      assert.equal(await label(p,"对话消息").inputValue(),"");
+    }
     assert.equal(run.negotiationConfig.maxRounds,3);assert.equal(run.negotiationConfig.tokenBudget,100000);
     for (const u of members) {
       if (u!==pm) {
@@ -535,6 +597,9 @@ async function walkthrough() {
         assert.equal(await bar.locator(".vn-progress-people button").count(), n);
         if (n === 2) {
           await visible(p.locator(".vn-live-toast").getByText(/周宁 刚刚提交了想法.*陈默、李杉/));
+          assert.ok(await p.locator(".vn-live-toast").last().evaluate(el =>
+            el.getBoundingClientRect().bottom <= document.querySelector(".repository-header").getBoundingClientRect().bottom),
+            "通知不应遮挡待办和议题操作");
           await bar.getByRole("button",{name:/周宁/}).click();
           await visible(bar.getByText("周宁的确认边界"));
           await bar.getByRole("button",{name:/周宁/}).click();
@@ -544,6 +609,10 @@ async function walkthrough() {
           await shot(p,"12-assistant-help-progress");
           await btn(p,"新议题").click();
           await visible(p.getByRole("heading",{name:"想和团队对齐什么？"}));
+          if (quick) {
+            assert.equal(await label(p,"对话消息").inputValue(),homeDraft);
+            await label(p,"对话消息").fill("");
+          }
           await p.getByLabel("团队通知",{exact:true}).click();
           const pop=p.locator(".vn-notice-pop");
           await visible(pop.getByText(/周宁 刚刚提交了想法/));
@@ -702,6 +771,9 @@ async function walkthrough() {
   const adr = ledger.find(a => a.decision === finalText);
   await visible(p.locator("#" + adr.id).getByRole("heading", { name: "续期反馈" }));
   await visible(panel(p, "生效规范").locator("li code").getByText("2 秒", { exact: true }));
+  await panel(p, "生效规范").getByRole("link", { name: adr.id, exact: true }).first().click();
+  assert.equal(await p.locator(".vn-ledger-card:focus").getAttribute("id"), adr.id);
+  assert.equal(new URL(p.url()).hash, "");
   out("Markdown 条款、ADR 与微对齐简报按结构显示；四名成员切换纯文本后均与 Host 原文逐字符相同");
   out("方案 D 歧义检查、两次反提与微对齐、规范原文、Give/Get、四人签收、ADR 及 Git 导出");
   console.log("  " + ledger.length + " ADR · docs/vibe-git-spec " + firstCommit);
@@ -833,7 +905,7 @@ async function walkthrough() {
   const askRun = await newRun("确认发布窗口", [pm]);
   await mutate(p, btn(p, "让 AI 自动对齐"), "/negotiate");
   await btn(p, "新议题").click();
-  await btn(p, "回答助手提问 →").click();
+  await btn(p.locator(".vn-todo"), "回答助手提问").click();
   await visible(p.locator(".vn-bubble.agent").filter({hasText:"请你确认发布窗口。"}));
   await label(p, "对话消息").fill("发布窗口定在周五下午。");
   await checkPending(p, "发布窗口定在周五下午。", "/runs/*/reply", () => mutate(p, btn(p, "发送"), "/reply"));
@@ -918,7 +990,7 @@ async function walkthrough() {
   await p.getByRole("button",{name:/在飞书里用（团队推荐）/}).click();
   await expand(p,"手动配置");
   await p.getByRole("navigation",{name:"飞书引导步骤"}).getByRole("button",{name:/凭证与启动/}).click();
-  await btn(p,"返回工作区").click();
+  await btn(manual,"返回工作区").click();
   await visible(btn(p,"未连接 AI · 去连接 →"));
   await btn(p,"使用引导 / 飞书接入").click();
   await p.getByRole("button",{name:/在飞书里用（团队推荐）/}).click();
@@ -1078,7 +1150,7 @@ async function walkthrough() {
   await Promise.all(reads);
   assert.deepEqual(problems, []);
   assert.equal(await mcp.stop(), 0);
-  await cp(shots, resolve(project, "../evidence/v30-e2e-screenshots"), { recursive: true });
+  await cp(shots, process.env.VIBE_GIT_E2E_SHOTS ?? resolve(project, "../evidence/v30-e2e-screenshots"), { recursive: true });
   out("Chrome " + browser.version() + "：12 张 1440×900 截图、1 张 390×844 截图，console.error / pageerror / HTTP 5xx 均为 0");
 }
 

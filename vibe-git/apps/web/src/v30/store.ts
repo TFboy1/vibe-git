@@ -4,30 +4,38 @@ import { defineStore } from "pinia";
 import { v30 as V } from "@vibe-git/protocol";
 
 type Verb = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
-async function api<T>(path: string, method: Verb = "GET", body?: unknown, bearer?: string): Promise<T> {
+async function request<T>(signal: AbortSignal, path: string, method: Verb = "GET", body?: unknown, bearer?: string): Promise<T> {
+  const payload = JSON.stringify(body);
+  if (payload && new TextEncoder().encode(payload).length > V.MAX_REQUEST_BYTES)
+    throw new Error("请求内容超过 " + V.MAX_REQUEST_BYTES / 1024 + " KiB，请缩短内容或分篇上传。");
   const res = await fetch("/api/v30" + path, {
+    signal,
     method,
     credentials: "same-origin",
     headers: {
       ...(bearer ? { authorization: "Bearer " + bearer } : {}),
       ...(body === undefined ? {} : { "content-type": "application/json" })
     },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) })
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error ?? "请求失败");
+    ...(payload === undefined ? {} : { body: payload })
+  }).catch(() => { signal.throwIfAborted(); throw new Error("无法连接协作服务，请检查网络后重试。"); });
+  const data = await res.json().catch(() => { signal.throwIfAborted(); throw new Error("协作服务响应异常（" + res.status + "），请稍后重试。"); });
+  signal.throwIfAborted();
+  if (!res.ok) throw Object.assign(new Error(data.error ?? "请求失败"), { code: data.code });
   return data;
 }
 export interface SpaceData {
   eventCursor: number;
   formerMemberNames?: Record<string, string>;
   canEditRoles: boolean;
+  rbacRole?: V.SpaceRbacRole;
+  defaultParticipantIds?: string[];
   isSpaceAdmin: boolean;
   canManageFeishu: boolean;
   ownershipReviews: { runId: string; taskId: string; title: string; headSha: string; paths: string[] }[];
   space: V.Space;
   sharedComputeCandidate?: boolean;
   member: V.Member;
+  profileRevision?: string;
   members: V.Member[];
   runs: V.Run[];
   ledger: V.DecisionLedgerEntry[];
@@ -35,6 +43,7 @@ export interface SpaceData {
 }
 interface InboxItem {
   runId: string;
+  blockers: V.TaskSignal[];
   asks: V.NegotiationMessage[];
   cards: V.DecisionCard[];
   signoff: string | null;
@@ -49,6 +58,7 @@ export interface Exchange {
   nodes: V.BoundaryNode[];
   input: string;
 }
+export const runDraftKey = (id: string, reply = "") => "run:" + id + ":" + reply;
 export interface RunData {
   sharedComputeCandidate?: boolean;
   feishuThread?: V.FeishuRunThread;
@@ -60,6 +70,8 @@ export interface RunData {
   trees: V.GrillTree[];
   messages: V.NegotiationMessage[];
   cards: V.DecisionCard[];
+  cardRevisions?: Record<string, string>;
+  draftRevision?: string;
   spec: V.ZeroTranslationSpecView | null;
   context: {
     clauses: V.CanonicalClause[];
@@ -69,15 +81,27 @@ export interface RunData {
   };
 }
 export const useVNext = defineStore("v30", () => {
+  let session = new AbortController();
+  const api = <T>(path: string, method?: Verb, body?: unknown, bearer?: string) =>
+    request<T>(session.signal, path, method, body, bearer);
   const spaces = ref<V.Space[]>([]),
     spaceId = ref(""),
     runId = ref(""),
     data = ref<SpaceData>(),
     detail = ref<RunData>(),
     error = ref(""),
-    busy = ref(false),
+    syncError = ref(""),
+    working = ref(false),
     live = ref(false);
+  const busy = computed(() => working.value || !!syncError.value);
   const selectedRun = computed(() => data.value?.runs.find(r => r.id === runId.value));
+  function canOpen(run?: V.Run) {
+    return !!run && !!data.value && (data.value.isSpaceAdmin || run.participantMemberIds.includes(data.value.member.id));
+  }
+  const participantIds = computed(() => data.value?.defaultParticipantIds ?? data.value?.members.map(m => m.id) ?? []);
+  const readOnly = computed(() => data.value?.rbacRole === "viewer");
+  const canSponsor = computed(() => !data.value?.rbacRole || data.value.isSpaceAdmin || data.value.rbacRole === "sponsor");
+  const canDecide = computed(() => canSponsor.value || data.value?.rbacRole === "dri");
   const sharedCompute = computed(() => {
     const backend = data.value?.member.computeBackend;
     return !!(detail.value?.sharedComputeCandidate ?? data.value?.sharedComputeCandidate) &&
@@ -90,7 +114,12 @@ export const useVNext = defineStore("v30", () => {
     if (info?.publicOrigin) return info.publicOrigin === info.tunnelStatus.url ? "公网临时链接 · 跨网络队友可打开" : "团队链接 · 使用已配置地址";
     return info?.lanOrigins.length ? "局域网链接 · 同 Wi-Fi 队友可直接打开" : "当前页面地址 · 请确认队友可访问";
   });
-  const assistantOpen = ref(false), replies = ref<(V.AssistantReply & { prompt: string })[]>([]);
+  const assistantOpen = ref(false);
+  const historyItems = ref<(V.AssistantReply & { prompt: string; id: number; runId: string })[]>([]);
+  const replies = computed(() => historyItems.value.filter(item => item.runId === runId.value));
+  const drafts = ref<Record<string, string>>({});
+  const spaceDrafts = new Map<string, Record<string, string>>();
+  let replyId = 0;
   const pendingChat = ref<{ channel: "run" | "assistant"; runId: string; input: string; step: string }>();
   const negotiationStep = ref("");
   async function chatTurn(channel: "run" | "assistant", input: string, work: () => Promise<unknown>) {
@@ -108,70 +137,107 @@ export const useVNext = defineStore("v30", () => {
   }
   function markRead(cursor?: number) {
     for (const item of notices.value) if (cursor === undefined || item.cursor === cursor) item.read = true;
+    if (cursor === undefined || toast.value?.cursor === cursor) toast.value = undefined;
     saveFeed();
   }
   async function askAssistant(message: string) {
-    const space = spaceId.value;
+    const session = drafts.value, topic = runId.value;
     assistantOpen.value = true;
     const prompt = V.containsCredential(message) ? "已隐藏凭据" : message;
     await chatTurn("assistant", prompt, async () => {
-      const result = await api<V.AssistantReply>(base.value + "/assistant", "POST", { message, ...(runId.value ? { runId: runId.value } : {}) });
-      if (space === spaceId.value) replies.value = [...replies.value.slice(-19), { ...result, prompt }];
+      const result = await api<V.AssistantReply>(base.value + "/assistant", "POST", { message, ...(topic ? { runId: topic } : {}) });
+      if (session === drafts.value)
+        historyItems.value = [...historyItems.value.slice(-19), { ...result, prompt, id: ++replyId, runId: topic }];
     });
   }
   async function assistantAction(reply: V.AssistantReply, approve: boolean | Record<string, string>) {
-    const space = spaceId.value;
     const confirming = typeof approve === "boolean";
     const result = await api<V.AssistantReply>(base.value + (confirming ? "/assistant/confirm" : "/assistant/settings"), "POST",
       confirming ? { pendingId: reply.pendingAction!.pendingId, approve } : { form: reply.form, fields: approve });
-    if (space === spaceId.value) replies.value = replies.value.map(r => r === reply ? { ...result, prompt: r.prompt } : r);
+    historyItems.value = historyItems.value.map(r => r === reply ? { ...result, prompt: r.prompt, id: r.id, runId: r.runId } : r);
   }
   const feishuConnected = ref<{ spaceId: string; sessionId: string }>();
   const inbox = ref<InboxItem[]>([]),
     onlineIds = ref<string[]>([]);
   const pendingLink = ref(""),
     linkedDelivery = ref<V.ImDeliveryRecord>();
-  const base = computed(() => "/spaces/" + encodeURIComponent(spaceId.value)),
-    runBase = computed(() => base.value + "/runs/" + encodeURIComponent(runId.value));
+  const base = computed(() => "/spaces/" + encodeURIComponent(spaceId.value));
+  const runPath = (id: string) => base.value + "/runs/" + encodeURIComponent(id);
+  const runBase = computed(() => runPath(runId.value));
+  let networkRequest = 0;
   async function loadNetwork(action?: "start" | "stop") {
+    const request = ++networkRequest;
     const path = base.value;
     const info = action ? await api<V.InviteNetwork>(path + "/network/tunnel", "POST", { action })
       : await api<V.InviteNetwork>(path + "/network");
-    if (base.value === path) network.value = info;
+    if (base.value === path && request === networkRequest) network.value = info;
   }
   async function loadSpaces() {
+    const request = ++seq;
     const list = await api<V.SpaceList>("/spaces");
+    if (seq !== request) return false;
     spaces.value = list.spaces;
     hasLegacyV20.value = list.hasLegacyV20;
+    return true;
   }
   let socket: WebSocket | undefined,
     timer: ReturnType<typeof setTimeout> | undefined,
+    refreshQueued = false,
+    streamUpdates = false,
     seq = 0,
     position = 0;
-  async function refresh() {
+  function readSpace(path: string) {
+    return Promise.all([api<SpaceData>(path), api<InboxItem[]>(path + "/inbox")]);
+  }
+  async function refresh(target = runId.value) {
     const n = ++seq;
     if (!spaceId.value) return;
-    const [s, items] = await Promise.all([
-      api<SpaceData>(base.value),
-      api<InboxItem[]>(base.value + "/inbox")
-    ]);
+    const [s, items] = await readSpace(base.value);
     if (n !== seq) return;
-    const selected = s.runs.find(r => r.id === runId.value);
+    const selected = s.runs.find(r => r.id === target);
     const participant = selected?.participantMemberIds.includes(s.member.id);
-    const r = participant ? await api<RunData>(runBase.value) : undefined;
+    const r = participant ? await api<RunData>(runPath(target)) : undefined;
     if (n === seq) {
-      if (!selected || (!participant && !s.isSpaceAdmin)) runId.value = "";
+      if (data.value?.member.id !== s.member.id) {
+        await enter(s.space.id);
+        return;
+      }
+      if (target && target !== runId.value && (!selected || (!participant && !s.isSpaceAdmin)))
+        throw new Error("议题不存在或你没有查看权限。");
+      if (s.rbacRole !== data.value?.rbacRole || s.isSpaceAdmin !== data.value?.isSpaceAdmin)
+        historyItems.value = historyItems.value.filter(r => !r.inviteUrl && !r.form && !r.pendingAction);
+      runId.value = selected && (participant || s.isSpaceAdmin) ? target : "";
       inbox.value = items;
       data.value = s;
       detail.value = r;
+      syncError.value = "";
     }
   }
-  function stop() {
+  // A socket push must not supersede a user-initiated navigation or a pending send.
+  function backgroundRefresh() {
+    if (working.value && !streamUpdates) { refreshQueued = true; return; }
+    const space = spaceId.value;
+    void refresh().catch(e => { if (space === spaceId.value && !syncError.value) fail(e); });
+  }
+  function stop(switching = false) {
     ++seq;
+    ++networkRequest;
     clearTimeout(timer);
+    timer = undefined;
+    refreshQueued = false;
     clearTimeout(toastTimer);
     toast.value = undefined;
     pendingChat.value = undefined;
+    if (!switching) {
+      session.abort();
+      session = new AbortController();
+      working.value = streamUpdates = false;
+      pendingLink.value = error.value = "";
+      spaces.value = [];
+      spaceDrafts.clear();
+    } else if (data.value) spaceDrafts.set(feedKey(), drafts.value);
+    drafts.value = {};
+    syncError.value = "";
     negotiationStep.value = "";
     if (socket) {
       socket.onclose = null;
@@ -181,6 +247,13 @@ export const useVNext = defineStore("v30", () => {
     }
     live.value = false;
     onlineIds.value = [];
+    data.value = detail.value = undefined;
+    spaceId.value = runId.value = "";
+    inbox.value = [];
+    linkedDelivery.value = feishuConnected.value = network.value = undefined;
+    historyItems.value = [];
+    notices.value = [];
+    assistantOpen.value = false;
   }
   function connect() {
     const id = spaceId.value,
@@ -227,7 +300,7 @@ export const useVNext = defineStore("v30", () => {
       if (!timer)
         timer = setTimeout(() => {
           timer = undefined;
-          void refresh().catch(fail);
+          backgroundRefresh();
         }, 50);
     };
     ws.onclose = (event) => {
@@ -235,56 +308,67 @@ export const useVNext = defineStore("v30", () => {
       live.value = false;
       if (event.code === 1008) {
         stop();
-        data.value = detail.value = undefined;
-        replies.value = []; notices.value = []; assistantOpen.value = false;
         error.value = "此空间的登录已失效，请重新加入。";
+        void init().catch(fail);
         return;
       }
       if (spaceId.value === id) {
         clearTimeout(timer);
         timer = setTimeout(() => {
           timer = undefined;
-          void refresh().catch(fail);
+          backgroundRefresh();
           connect();
         }, 1200);
       }
     };
   }
   async function enter(id: string) {
-    stop();
-    timer = undefined;
-    position = 0;
-    assistantOpen.value = false; replies.value = []; notices.value = [];
-    inbox.value = [];
-    network.value = undefined;
+    const request = ++seq;
+    const [snapshot, items] = await readSpace("/spaces/" + encodeURIComponent(id));
+    if (request !== seq) return;
+    // Keep the previous space usable if fetching the next one fails.
+    stop(true);
+    position = snapshot.eventCursor;
+    inbox.value = items;
     spaceId.value = id;
-    runId.value = "";
-    linkedDelivery.value = undefined;
-    detail.value = undefined;
-    data.value = undefined;
-    if (id) {
-      await Promise.all([refresh(), loadNetwork().catch(fail)]);
-      if (spaceId.value !== id || !data.value) return;
-      const snapshot = data.value as SpaceData;
-      position = snapshot.eventCursor;
-      try {
-        const saved = JSON.parse(sessionStorage.getItem(feedKey()) ?? "null");
-        if (saved && Array.isArray(saved.items) && Number.isSafeInteger(saved.position) && saved.position <= position) {
-          notices.value = saved.items; position = saved.position;
-        }
-      } catch { /* Start at the current snapshot if the tab's feed was cleared. */ }
-      connect();
-    }
+    data.value = snapshot;
+    drafts.value = spaceDrafts.get(feedKey()) ?? {};
+    spaceDrafts.delete(feedKey());
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(feedKey()) ?? "null");
+      if (saved && Array.isArray(saved.items) && Number.isSafeInteger(saved.position) && saved.position >= 0 && saved.position <= position) {
+        notices.value = saved.items; position = saved.position;
+      }
+    } catch { /* Start at the current snapshot if the tab's feed was cleared. */ }
+    connect();
+    void loadNetwork().catch(e => { if (spaceId.value === id) fail(e); });
   }
-  async function selectRun(id: string) {
+  async function selectRun(id: string, created?: { carryDraft: boolean }) {
+    if (created) {
+      // The run exists even if loading it fails. Never turn a retry into a second creation.
+      if (pendingChat.value) pendingChat.value.runId = id;
+      const draft = drafts.value[runDraftKey("")];
+      // Only move text typed after sending. A starter must leave an existing home draft untouched.
+      if (draft && created.carryDraft) {
+        drafts.value[runDraftKey(id)] = draft;
+        delete drafts.value[runDraftKey("")];
+      }
+      runId.value = id;
+      detail.value = undefined;
+    }
+    if (!id) {
+      ++seq;
+      runId.value = "";
+      detail.value = undefined;
+    } else if (id !== runId.value || !detail.value) {
+      await refresh(id);
+      if (runId.value !== id) throw new Error("议题不存在或你没有查看权限。");
+    }
     assistantOpen.value = false;
     negotiationStep.value = "";
-    runId.value = id;
-    detail.value = undefined;
-    await refresh();
   }
   async function grill(input: string, mode: "fast" | "full") {
-    const me = data.value!.member, path = runBase.value, id = runId.value;
+    const me = data.value!.member, path = runBase.value, id = runId.value, revision = detail.value?.draftRevision;
     const before = detail.value?.context.exchanges.length ?? 0;
     // Only interpret an explicit self-introduction on the untouched default profile.
     const introduced = input.match(
@@ -301,6 +385,7 @@ export const useVNext = defineStore("v30", () => {
       !me.ownedModuleIds.length
     ) {
       await api(base.value + "/me", "PATCH", {
+        revision: data.value!.profileRevision,
         displayName: me.displayName,
         roles: [role],
         kind: ["frontend", "backend", "mobile", "infra"].includes(role) ? "code" : me.kind,
@@ -308,41 +393,81 @@ export const useVNext = defineStore("v30", () => {
         defaultDelegationMode: me.defaultDelegationMode
       });
     }
-    const exchange = await api<Exchange>(path + "/grill", "POST", { input, mode });
-    if (detail.value?.run.id === id && detail.value.context.exchanges.length === before) detail.value.context.exchanges.push(exchange);
+    const { draftRevision, ...exchange } = await api<Exchange & { draftRevision?: string }>(path + "/grill", "POST", { input, mode, revision });
+    if (detail.value?.run.id === id && detail.value.context.exchanges.length === before) {
+      detail.value.draftRevision = draftRevision;
+      detail.value.context.exchanges.push(exchange);
+    }
     return exchange;
   }
   function fail(e: unknown) {
+    if (e instanceof Error && e.name === "AbortError") return;
     error.value = e instanceof Error ? e.message : String(e);
   }
-  async function act(work: () => Promise<unknown>) {
-    if (busy.value) return;
-    busy.value = true;
+  // A confirmed write must never be replayed when only the snapshot refresh failed.
+  async function act(work?: () => Promise<unknown>, { reload = true, stream = false } = {}) {
+    if (working.value || (work && syncError.value)) return false;
+    const { signal } = session;
+    working.value = true;
+    streamUpdates = stream;
     error.value = "";
+    let completed = false;
     try {
-      await work();
-      await refresh();
+      await work?.();
+      if (signal.aborted) return false;
+      streamUpdates = false;
+      completed = true;
+      if (reload && data.value) {
+        refreshQueued = false;
+        await refresh();
+      }
     } catch (e) {
-      fail(e);
+      if (signal.aborted) return false;
+      if (completed) syncError.value = "操作已完成，但同步失败。无需重复提交。" + (e instanceof Error ? e.message : String(e));
+      else fail(e);
+      if (e instanceof Error && "code" in e && e.code === "REVISION_CONFLICT") refreshQueued = true;
     } finally {
-      busy.value = false;
+      if (!signal.aborted) {
+        streamUpdates = false;
+        working.value = false;
+        if (refreshQueued) {
+          refreshQueued = false;
+          backgroundRefresh();
+        }
+      }
     }
+    return completed;
   }
-  function focusTarget(kind: string, id: string) {
-    const el = document.getElementById("vn-" + kind + "-" + id);
+  async function focusTarget(kind: string, id: string) {
+    if (kind !== "ledger") assistantOpen.value = false;
+    await nextTick();
+    const el = document.getElementById(kind === "ledger" ? id : "vn-" + kind + "-" + id);
     if (!el) {
-      error.value = "这项待办已更新，请查看当前议题。";
+      error.value = kind === "fact" || kind === "ledger" ? "找不到此引用的原文，请刷新后重试。" : "这项待办已更新，请查看当前议题。";
       return;
     }
-    for (let parent = el.parentElement; parent; parent = parent.parentElement)
-      if (parent instanceof HTMLDetailsElement) parent.open = true;
-    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    for (let parent = el.parentElement; parent; parent = parent.parentElement) {
+      if (parent instanceof HTMLDetailsElement && !parent.open) {
+        parent.classList.add("vn-reveal");
+        parent.open = true;
+        const opened = parent;
+        requestAnimationFrame(() => opened.classList.remove("vn-reveal"));
+      }
+    }
+    const scroller = el.closest(".vn-scroll, .vn-drawer-content");
+    el.scrollIntoView({ block: scroller && el.offsetHeight >= scroller.clientHeight * .75 ? "start" : "center" });
     el.setAttribute("tabindex", "-1");
     el.focus({ preventScroll: true });
-    el.classList.remove("vn-focus-pulse");
-    void el.offsetWidth;
-    el.classList.add("vn-focus-pulse");
-    el.addEventListener("animationend", () => el.classList.remove("vn-focus-pulse"), { once: true });
+    if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      el.classList.remove("vn-focus-pulse");
+      void el.offsetWidth;
+      el.classList.add("vn-focus-pulse");
+      el.onanimationend = event => {
+        if (event.target !== el || event.animationName !== "vn-focus-flash") return;
+        el.classList.remove("vn-focus-pulse");
+        el.onanimationend = null;
+      };
+    }
   }
   async function openTarget(target: V.DeepLinkTarget) {
     await enter(target.spaceId);
@@ -351,8 +476,7 @@ export const useVNext = defineStore("v30", () => {
       linkedDelivery.value = await api<V.ImDeliveryRecord>(
         base.value + "/im/deliveries/" + encodeURIComponent(target.targetId)
       );
-    await nextTick();
-    focusTarget(target.targetKind, target.targetId);
+    await focusTarget(target.targetKind, target.targetId);
   }
   async function unlockLink(credential?: string) {
     if (!pendingLink.value) return;
@@ -363,33 +487,36 @@ export const useVNext = defineStore("v30", () => {
       credential
     );
     if ("status" in target) {
-      if (target.status === "gone") pendingLink.value = "";
+      if (target.status === "gone") {
+        pendingLink.value = "";
+        await init();
+      }
       if (target.status === "gone" || credential) error.value = target.message;
       return;
     }
     pendingLink.value = "";
-    await loadSpaces();
-    await openTarget(target);
+    if (await loadSpaces()) await openTarget(target);
   }
   async function init(preferredSpaceId?: string) {
     const url = new URL(location.href),
       ticket = url.searchParams.get("ticket");
     if (ticket) {
       url.searchParams.delete("ticket");
-      history.replaceState(null, "", url.pathname + url.search + url.hash);
+      history.replaceState(history.state, "", url.pathname + url.search + url.hash);
       pendingLink.value = ticket;
       await unlockLink();
       return;
     }
-    await loadSpaces();
+    if (!await loadSpaces()) return;
     if (spaces.value.length) await enter(preferredSpaceId ?? spaces.value[0]!.id);
+    else if (spaceId.value) stop();
   }
   const name = (id: string) => data.value?.members.find((m) => m.id === id)?.displayName ?? data.value?.formerMemberNames?.[id] ?? id;
   return {
     hasLegacyV20, network, inviteOrigin, inviteBadge, loadNetwork,
-    notices, unread, toast, markRead, assistantOpen, replies, askAssistant, assistantAction,
+    notices, unread, toast, markRead, assistantOpen, replies, drafts, askAssistant, assistantAction,
     feishuConnected,
-    pendingChat, negotiationStep, chatTurn, selectedRun, sharedCompute,
+    pendingChat, negotiationStep, chatTurn, selectedRun, canOpen, participantIds, sharedCompute, readOnly, canSponsor, canDecide,
     grill,
     inbox,
     onlineIds,
@@ -403,6 +530,8 @@ export const useVNext = defineStore("v30", () => {
     data,
     detail,
     error,
+    syncError,
+    working,
     busy,
     live,
     base,

@@ -3,6 +3,7 @@ import { backup, DatabaseSync } from "node:sqlite";
 import { homedir } from "node:os";
 import { extname, resolve, sep } from "node:path";
 import Fastify, { type FastifyInstance } from "fastify";
+import { v30 as V } from "@vibe-git/protocol";
 import { openDatabase } from "./db/database.js";
 import { DomainError } from "./domain/errors.js";
 import { EventHub } from "./events/hub.js";
@@ -74,7 +75,7 @@ async function registerStatic(app: FastifyInstance, staticDir: string): Promise<
 }
 
 export async function buildApp(options: BuildAppOptions = {}) {
-  const app = Fastify({ logger: options.logger ?? false, trustProxy: true, bodyLimit: 600 * 1024 });
+  const app = Fastify({ logger: options.logger ?? false, trustProxy: true, bodyLimit: V.MAX_REQUEST_BYTES });
   const dataRoot = defaultDataRoot();
   const dbPath = options.dbPath ?? resolve(dataRoot, "workspace.db");
   const dataDir = options.dataDir ?? resolve(dataRoot, "v20");
@@ -93,7 +94,8 @@ export async function buildApp(options: BuildAppOptions = {}) {
   });
   app.setErrorHandler((error, _request, reply) => {
     if (error instanceof DomainError) return reply.status(error.statusCode).send({ error: error.message, code: error.code, details: error.details });
-    if ((error as { code?: string }).code === "FST_ERR_CTP_BODY_TOO_LARGE") return reply.status(413).send({ error: "上传内容超过 256 KiB", code: "BAD_REQUEST" });
+    if ((error as { code?: string }).code === "FST_ERR_CTP_BODY_TOO_LARGE")
+      return reply.status(413).send({ error: "请求内容超过 " + V.MAX_REQUEST_BYTES / 1024 + " KiB，请缩短内容或分篇上传。", code: "BAD_REQUEST" });
     app.log.error(error);
     return reply.status(500).send({ error: "Host 内部错误", code: "INTERNAL_ERROR" });
   });

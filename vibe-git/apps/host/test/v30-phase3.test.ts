@@ -179,6 +179,7 @@ async function setup() {
     publishSpec(repo, r);
     const snapshot = JSON.parse(String(db.prepare("SELECT data FROM v30_snapshots WHERE runId=?").get(r.id)!.data));
     for (const id of r.participantMemberIds) sign(repo, r, repo.get("members", "space", id), snapshot.specHash);
+    return snapshot.specHash;
   }
   return { req, repo, db, run, grill, job, due, negotiate, observed, task, signed };
 }
@@ -339,6 +340,26 @@ const evidence = {
   commandResults: [],
   verifiedAt: now()
 };
+it("已中止的上游不能新增为依赖，发起人显式解除后仍需满足其余冻结条件", async () => {
+  const f = await setup(), a = f.run("cancelled"), b = f.run("active"), down = f.run("down");
+  down.dependsOnRunIds = [a.id, b.id];
+  const specHash = f.signed(down);
+  expect((await f.req("/runs/down/freeze")).status).toBe("OVERLAP_BLOCKED");
+  await f.req("/runs/cancelled/cancel");
+  await f.req("/runs", { title: "new", objective: "goal", participantMemberIds: [], dependsOnRunIds: [a.id],
+    negotiationConfig: { tokenBudget: 100000 } }, "sponsor", 400);
+  const path = "/runs/down/overlap";
+  await f.req(path, { action: "declare_dependency", dependsOnRunIds: [a.id] }, "sponsor", 400);
+  const release = { action: "release_aborted_dependency", upstreamRunId: a.id, specHash };
+  await f.req(path, release, "local", 403);
+  await f.req(path, { ...release, upstreamRunId: b.id }, "sponsor", 409);
+  await f.req(path, { ...release, specHash: "stale" }, "sponsor", 409);
+  expect(f.repo.get("runs", "space", down.id).dependsOnRunIds).toEqual([a.id, b.id]);
+  expect(await f.req(path, release)).toMatchObject({ status: "OVERLAP_BLOCKED", pendingDependencies: [b.id] });
+  await f.req(path, release, "sponsor", 409);
+  await f.req("/runs/active/cancel");
+  expect((await f.req(path, { ...release, upstreamRunId: b.id })).status).toBe("FROZEN_EXECUTING");
+});
 it("交叉路径、契约、模块阻塞冻结；人工验收、任务与 Run DAG 顺序解锁", async () => {
   const f = await setup(),
     a = f.run("one"),

@@ -55,6 +55,39 @@ async function setup(transport: Transport = async () => completion({})) {
 }
 
 describe("议题管理", () => {
+  it("旧资料表单不能回滚已更新的角色和负责模块", async () => {
+    const f = await setup(), { profileRevision: revision } = await f.request("");
+    expect(revision).toBeTruthy();
+    const next = { ...profile, roles: ["backend"], ownedModuleIds: ["api"] };
+    await f.request("/me", "PATCH", { ...next, revision });
+    await f.request("/me", "PATCH", { ...profile, displayName: "只改姓名", revision }, f.admin, 409);
+    const current = await f.request("");
+    expect(current.member).toMatchObject(next);
+    expect(current.profileRevision).not.toBe(revision);
+    expect(current.member).not.toHaveProperty("revision");
+  });
+  it("标题和参与人可分别编辑，但旧表单不能覆盖同一字段的新值", async () => {
+    const f = await setup(), peer = await f.joinMember("评审"), run = await f.run(), path = "/runs/" + run.id;
+    const title = { title: run.title }, people = { participantMemberIds: run.participantMemberIds };
+    await f.request(path, "PATCH", { expected: title }, f.admin, 400);
+    await f.request(path, "PATCH", { title: "支付验收", expected: title });
+    await f.request(path, "PATCH", { participantMemberIds: [peer.id], expected: people });
+    const stale = await f.request(path, "PATCH", { title: "旧版", expected: title }, f.admin, 409);
+    expect(stale.code).toEqual("REVISION_CONFLICT");
+    await f.request(path, "PATCH", { participantMemberIds: [], expected: people }, f.admin, 409);
+    expect((await f.request(path)).run).toMatchObject({ title: "支付验收", participantMemberIds: [f.admin.id, peer.id] });
+  });
+  it("助手规划期间其他人已保存的标题不可覆盖", async () => {
+    const model = vi.fn(async () => completion({}));
+    const f = await setup(model), run = await f.run(), path = "/runs/" + run.id;
+    await f.request("/me/credential", "PUT", credential);
+    model.mockImplementationOnce(async () => {
+      await f.request(path, "PATCH", { title: "评审结果" });
+      return completion({ tool: "rename_run", runId: run.id, title: "稍早的建议" });
+    });
+    await f.request("/assistant", "POST", { runId: run.id, message: "请把议题改名为稍早的建议" }, f.admin, 409);
+    expect((await f.request(path)).run.title).toBe("评审结果");
+  });
   it("发起人和空间管理员可编辑；保留发起人及已提交成员，参与人与目标只在梳理阶段可改", async () => {
     const f = await setup(), owner = await f.joinMember("发起人"), peer = await f.joinMember("队友"), added = await f.joinMember("评审");
     const run = await f.run(owner, [peer.id]), path = "/runs/" + run.id;

@@ -1,8 +1,8 @@
 import { Type as T, type Static } from "@sinclair/typebox";
 import { v30 as V } from "@vibe-git/protocol";
-import { badRequest, invalidState } from "../domain/errors.js";
+import { badRequest, invalidState, revisionConflict } from "../domain/errors.js";
 import { HostCompute, readOnlyTools } from "./compute.js";
-import { hash, now, uid, type Repository } from "./repository.js";
+import { fingerprint, hash, now, uid, type Repository } from "./repository.js";
 import { assertAnchor } from "./spec.js";
 
 export const interviewOutput = V.object({
@@ -18,6 +18,7 @@ export const interviewOutput = V.object({
 });
 export interface Exchange extends Static<typeof interviewOutput> {
   mode: "fast" | "full";
+  round?: number;
   input: string;
   acceptanceText?: string;
 }
@@ -47,9 +48,12 @@ export function history(repo: Repository, run: V.Run, member: V.Member): Exchang
   const row = repo.db.prepare("SELECT data FROM v30_interviews WHERE runId=? AND memberId=?").get(run.id, member.id);
   return row ? JSON.parse(String(row.data)) : [];
 }
+export const draftRevision = (run: V.Run, draft?: Exchange) => fingerprint([run.objective, draft]);
 export function saveHistory(repo: Repository, run: V.Run, member: V.Member, exchanges: Exchange[]) {
   repo.db.prepare("INSERT INTO v30_interviews VALUES(?,?,?) ON CONFLICT(runId,memberId) DO UPDATE SET data=excluded.data")
     .run(run.id, member.id, JSON.stringify(exchanges));
+  // Notify other tabs without including the private interview in the event.
+  repo.event(run.spaceId, run.id, "grill.updated", run.id);
 }
 export function context(repo: Repository, run: V.Run, member: V.Member) {
   const clauses = repo
@@ -86,10 +90,13 @@ export async function interview(
   run: V.Run,
   member: V.Member,
   mode: "fast" | "full",
-  input: string
+  input: string,
+  revision?: string
 ) {
   const facts = context(repo, run, member);
   if (run.status !== "GRILLING" || repo.find("grills", run.id, member.id)) throw invalidState("边界已经冻结");
+  const expected = draftRevision(run, facts.exchanges.at(-1));
+  if (revision && revision !== expected) throw revisionConflict("访谈已更新，请核对最新问题后再回答。");
   repo.event(run.spaceId, run.id, "index.lookup", run.id);
   const result = await adapter.executeTurn(member.id, {
     actorRole: "local_grill",
@@ -134,14 +141,15 @@ export async function interview(
   if (!V.conforms(interviewOutput, result.structuredOutput)) throw invalidState(result.error ?? "访谈未返回有效边界");
   for (const node of result.structuredOutput.nodes) node.supportingAnchors.forEach((a) => assertAnchor(repo, run, a));
   const exchange = formatExchange(mode, input, result.structuredOutput);
+  exchange.round = facts.exchanges.length + 1;
   return repo.atomic(() => {
     const current = repo.get("runs", run.spaceId, run.id);
     if (
-      current.status !== "GRILLING" || current.objective !== run.objective || !current.participantMemberIds.includes(member.id) ||
+      current.status !== "GRILLING" || !current.participantMemberIds.includes(member.id) ||
       repo.find("grills", run.id, member.id) ||
-      history(repo, run, member).length !== facts.exchanges.length
+      draftRevision(current, history(repo, run, member).at(-1)) !== expected
     )
-      throw invalidState("访谈已变化，请刷新后继续");
+      throw revisionConflict("访谈已变化，请核对最新内容后继续。");
     saveHistory(repo, run, member, [...facts.exchanges, exchange]);
     return exchange;
   });
@@ -153,10 +161,13 @@ export function freezeTree(
   nodes: V.BoundaryNode[],
   delegationMode: V.DelegationMode,
   attachedDocIds: string[],
-  localInterview = false
+  localInterview = false,
+  revision?: string
 ) {
-  if (run.status !== "GRILLING" || repo.find("grills", run.id, member.id) || (!localInterview && !history(repo, run, member).length))
+  const draft = localInterview ? undefined : history(repo, run, member).at(-1);
+  if (run.status !== "GRILLING" || repo.find("grills", run.id, member.id) || (!localInterview && !draft))
     throw invalidState("需要完成本人访谈并提交一次边界树");
+  if (revision && revision !== draftRevision(run, draft)) throw revisionConflict("访谈已更新，请核对最新想法后再确认");
   for (const docId of attachedDocIds) repo.get("documents", run.spaceId, docId);
   const parents = new Map(nodes.map((n) => [n.id, n.parentId]));
   if (parents.size !== nodes.length) throw badRequest("节点 ID 重复");

@@ -2,7 +2,7 @@ import { Type as T, type Static, type TProperties } from "@sinclair/typebox";
 import { v30 as V } from "@vibe-git/protocol";
 import { badRequest, DomainError, forbidden, invalidState } from "../domain/errors.js";
 import { backendInput, credentialInput, selectBackend } from "./compute.js";
-import { cancelInput, createRun, managedRun, updateRun } from "./create-run.js";
+import { cancelInput, createRun, defaultRunParticipants, managedRun, updateRun } from "./create-run.js";
 import { approveOwnership, confirmDone, ownershipInbox, realign, resolveOverlap } from "./guardrails.js";
 import { freeze } from "./spec.js";
 import type { Negotiator } from "./negotiation.js";
@@ -188,7 +188,7 @@ export class SpaceAssistant {
     if (turn.status !== "completed") throw invalidState(turn.error ?? "个人 AI 未完成设置请求，请重试");
     const action = check(actionSchema, turn.structuredOutput);
     verifyBinding?.();
-    return this.execute(this.repo.activeMember(space, m.id), action, getOrigin, input, evidence);
+    return this.execute(this.repo.activeMember(space, m.id), action, getOrigin, input, evidence, runs);
   }
   private form(m: V.Member, form: NonNullable<V.AssistantReply["form"]>): V.AssistantReply {
     if (form === "feishu" || form === "notification") admin(this.repo, m);
@@ -279,7 +279,7 @@ export class SpaceAssistant {
     });
   }
   private async execute(m: V.Member, action: Action, getOrigin?: () => Promise<string>, context: { runId?: string; chatId?: string } = {},
-    evidence = new Map<string, string>()): Promise<V.AssistantReply> {
+    evidence = new Map<string, string>(), observedRuns: V.Run[] = []): Promise<V.AssistantReply> {
     const s = m.spaceId;
     switch (action.tool) {
       case "answer": return { text: containsSecret(action.text) ? "请通过设置表单管理凭据。" : action.text };
@@ -313,7 +313,7 @@ export class SpaceAssistant {
       case "create_run": {
         authorize(this.repo, m, "POST", "/runs", {});
         const run = createRun(this.repo, m, { title: action.title, objective: action.objective ?? action.title,
-          participantMemberIds: action.participantMemberIds ?? this.repo.activeMembers(s).map(x => x.id), negotiationConfig: { tokenBudget: 100000 } });
+          participantMemberIds: action.participantMemberIds ?? defaultRunParticipants(this.repo, s), negotiationConfig: { tokenBudget: 100000 } });
         return { text: "已创建议题「" + run.title + "」，共 " + run.participantMemberIds.length + " 位参与人。议题 ID " + run.id };
       }
       case "start_negotiation": {
@@ -374,12 +374,16 @@ export class SpaceAssistant {
       }
       case "create_invite_link": return this.invite(m, getOrigin);
       case "open_setting_form": return this.form(m, action.form);
-      case "rename_run": {
-        const run = updateRun(this.repo, m, action.runId, { title: action.title });
-        return { text: "议题已改名为「" + run.title + "」。" };
-      }
+      case "rename_run":
       case "update_run_participants": {
-        const run = updateRun(this.repo, m, action.runId, { participantMemberIds: action.participantMemberIds });
+        const previous = observedRuns.find(r => r.id === action.runId);
+        if (!previous) throw invalidState("找不到要修改的议题，请先查看议题列表。");
+        if (action.tool === "rename_run") {
+          const run = updateRun(this.repo, m, action.runId, { title: action.title, expected: { title: previous.title } });
+          return { text: "议题已改名为「" + run.title + "」。" };
+        }
+        const run = updateRun(this.repo, m, action.runId, { participantMemberIds: action.participantMemberIds,
+          expected: { participantMemberIds: previous.participantMemberIds } });
         return { text: "当前参与人：" + run.participantMemberIds.map(id => this.repo.get("members", s, id).displayName).join("、") + "。" };
       }
       case "get_governance_summary": {
@@ -446,7 +450,7 @@ export class SpaceAssistant {
       case "configure_rbac":
         if ((action.memberId === undefined) !== (action.role === undefined) || (action.rbacEnabled === undefined && !action.role))
           throw badRequest("请指定权限开关，或成员及目标权限角色");
-        updatePolicy(this.repo, m, action); this.repo.event(s, null, "rbac.updated", m.id);
+        updatePolicy(this.repo, m, action);
         return { text: "空间权限已更新。" };
     }
   }
